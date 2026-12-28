@@ -1,3 +1,5 @@
+**This is a pre-release, for testing.** It works on the one laptop that it was made on; how it does on others is what we want to find out. Please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
+
 TriDrake runs Qwen4-35B-A3B on Windows laptops with a Snapdragon X2: NPU and GPU read the prompt together, and the GPU writes the answer. With `--mode long-context` the CPU writes, for about twice the power, and long texts are read faster; this is the default for contexts of more than 262,144 tokens, except on processors with 6 fast cores. There is a chat page in the browser, where you can turn on web search, and a local server for coding tools (OpenAI and Anthropic APIs).
 
 **How to start**
@@ -16,6 +18,6 @@ Windows may warn about the program, because it has no paid signature. The checks
 .\tridrake.exe --check
 ```
 
-It takes two to four minutes, tests whether NPU and GPU compute correctly, measures the speed and prints a report without personal data. Post the report as an issue, whether it says "Everything works" or not. Laptops with 32 GB do not have enough memory for this model yet.
+It takes two to four minutes, tests whether NPU and GPU compute correctly, measures the speed and prints a report without personal data. Post the report as an [issue](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml), whether it says "Everything works" or not. Laptops with 32 GB do not have enough memory for this model yet.
 
 What works and what does not is in the README.

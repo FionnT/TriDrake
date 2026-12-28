@@ -1,4 +1,4 @@
-# Builds the package for a release from pinned sources. A tag such as v0.1.0 makes a draft of a release, which a person checks and publishes: the machines here
+# Builds the package for a release from pinned sources. A tag such as v0.1.0 makes a draft of a release, one with a hyphen such as v0.1.0-beta.1 that of a pre-release, which a person checks and publishes: the machines here
 # have neither the NPU and GPU nor the model, so before that `scripts\test.ps1 -Package <the ZIP file of the draft>` has to pass on a real laptop. The other
 # tests there run a build from source and say nothing about this ZIP file (docs/TESTING.md).
 name: release
@@ -31,4 +31,6 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create $env:GITHUB_REF_NAME --draft --title "TriDrake $env:GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md (Get-ChildItem "$env:RUNNER_TEMP\release\tridrake-*.zip*").FullName
+        run: |
+          $kind = @('--draft') + @(if ($env:GITHUB_REF_NAME.Contains('-')) { '--prerelease' })
+          gh release create $env:GITHUB_REF_NAME @kind --title "TriDrake $env:GITHUB_REF_NAME" --notes-file docs/RELEASE_NOTES.md (Get-ChildItem "$env:RUNNER_TEMP\release\tridrake-*.zip*").FullName

@@ -4,7 +4,7 @@ TriDrake runs one model, Qwen4-35B-A3B, but not only from one file. It takes GGU
 
 ## Which one to take
 
-**We recommend [Tiiny's Q4_0-QAT version](https://huggingface.co/Tiiny/Qwen4-35B-A3B-Q4_0-QAT-GGUF),** the file `Qwen4-35B-A3B-Q4_0-QAT-Pure-Q4_0.gguf` (decided on 25 December). It is 42 GB to download: 20 GB for the memory, and a table that is read from the SSD. It takes 4 GB less memory than the version that TriDrake was built with, writes about a third faster, and in the quiet mode it leaves room for twice as many layers on the NPU. What it loses is small: it predicts ordinary text a little worse, and in the tests below it is level. With thinking switched on it is not faster in the end, because it thinks a little longer. Whoever has Unsloth's version already need not change.
+**We recommend [Tiiny's Q4_0-QAT version](https://huggingface.co/Tiiny/Qwen4-35B-A3B-Q4_0-QAT-GGUF),** the file `Qwen4-35B-A3B-Q4_0-QAT-Pure-Q4_0.gguf`. It is 42 GB to download: 20 GB for the memory, and a table that is read from the SSD. It takes about 6 GB less memory than the version that TriDrake was built with, writes about a third faster, and in the quiet mode it leaves room for twice as many layers on the NPU. What it loses is small: it predicts ordinary text a little worse, and in the tests below it is level. With thinking switched on it is not faster in the end, because it thinks a little longer. Whoever has Unsloth's version already need not change.
 
 ## Two files compared
 
@@ -15,7 +15,7 @@ Measured on one laptop on 24 and 25 December, NPU and GPU reading, the CPU writi
 | Writing without drafts, four short prompts | 35 tokens/s | 46 tokens/s |
 | Writing with drafts, the same prompts | 44–69, on average 55 tokens/s | 59–85, on average 74 tokens/s |
 | Reading 3,300 / 32,900 tokens | 3.7 / 28 s | 3.5 / 27–30 s |
-| Memory for the weights | 24 GiB | 18.4 GiB, 20.4 until 27 December |
+| Memory for the weights | 24 GiB | 18.4 GiB |
 | Perplexity over 126,000 tokens (llama.cpp) | 2.833 | 2.924, 3.2% higher |
 | Hidden codes in 33,000 and 130,000 tokens (llama.cpp) | all found | all found |
 | Tool calls / longer programs traced by hand (llama.cpp) | 46 of 48 / 69 of 120 | 45 of 48 / 67 of 120 |
@@ -26,9 +26,9 @@ Measured on one laptop on 24 and 25 December, NPU and GPU reading, the CPU writi
 
 | | Tiiny, 4 bits | ISTA, 3 bits |
 |---|---:|---:|
-| Memory for the weights | 21.9 GB then, 19.7 since 27 December | 16.7 GB |
-| Reading 32,900 tokens when the GPU writes | 722 tokens/s, 14 layers on the NPU | 1,075 tokens/s, 27 layers |
-| Writing after that, on the GPU | 55 tokens/s | 57 tokens/s |
+| Memory for the weights | 19.7 GB | 16.7 GB |
+| Reading 32,900 tokens when the GPU writes | 850 tokens/s, 19 layers on the NPU | 1,075 tokens/s, 27 layers |
+| Writing after that, on the GPU | 58 tokens/s | 57 tokens/s |
 | 64 questions with exact answers, thinking switched on | 62 right, 576 s | 62 right, 618 s |
 | Tool calls / small tasks (llama.cpp) | 45 of 48 / 36 of 36 | 44 of 48 / 36 of 36 |
 | Perplexity over 126,000 tokens (llama.cpp) | 2.924 | 2.960, 1.2% higher; 4.5% above Unsloth's |

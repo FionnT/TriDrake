@@ -6,7 +6,7 @@ The engine utilizes the three brains of the platform, NPU, GPU and CPU, together
 
 **Status: experimental.** It works and is tested on one laptop. The formats, commands and code will still change.
 
-**The first release is being prepared.** There is no ZIP file to download yet; until then you can [build TriDrake yourself](docs/BUILDING.md).
+**The download is a pre-release,** a version for testing: [Releases](https://github.com/kylezhu88/TriDrake/releases). Reports from other laptops are very welcome, see [Testers wanted](#testers-wanted).
 
 If TriDrake is useful to you, please give it a star. Updates: [@KylezResearch on X](https://x.com/KylezResearch).
 
@@ -60,7 +60,7 @@ All numbers were measured with the recommended model and draft model, on one lap
 
 ## Start
 
-1. Download the file `tridrake-<version>-windows-arm64.zip` of the latest release in GitHub. Unpack all of it into a folder of its own. Nothing is installed. The ZIP already contains all the libraries that TriDrake needs, including those for the NPU and the GPU ([where they come from](third_party/README.md)).
+1. Download the file `tridrake-<version>-windows-arm64.zip` of the newest version from the [Releases page](https://github.com/kylezhu88/TriDrake/releases). Unpack all of it into a folder of its own. Nothing is installed. The ZIP already contains all the libraries that TriDrake needs, including those for the NPU and the GPU ([where they come from](third_party/README.md)).
 2. Open PowerShell in the unpacked folder, where `tridrake.exe` and the DLLs lie, and download the models into its `models` folder:
 
    ```powershell
@@ -143,7 +143,7 @@ TriDrake reads and writes with the GPU, so other programs that need it may slow 
 
 ## Testers wanted
 
-TriDrake was made and tested on one laptop, with the X2E-94-100 and 48 GB. It takes the number of cores and the memory limits from Windows, and on chips with 6 fast cores the GPU writes. Whether that works well, only owners of such laptops can find out. `.\tridrake.exe --check` tests in two to four minutes whether NPU and GPU compute correctly there and how fast they are, and prints a report without personal data. Please post it as an issue ("Report from another laptop"), whether it says "Everything works" or not.
+TriDrake was made and tested on one laptop, with the X2E-94-100 and 48 GB. It takes the number of cores and the memory limits from Windows, and on chips with 6 fast cores the GPU writes. Whether that works well, only owners of such laptops can find out. `.\tridrake.exe --check` tests in two to four minutes whether NPU and GPU compute correctly there and how fast they are, and prints a report without personal data. Please post it as an issue ([Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml)), whether it says "Everything works" or not.
 
 ## Documents
 
