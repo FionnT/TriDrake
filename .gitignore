@@ -1,0 +1,19 @@
+# private notes
+/HANDOVER.md
+# research archive and downloaded tools: large, machine-specific, partly under other licences
+/probe/
+/tools/
+# local data: reference outputs, logs, models
+/data/
+# old binaries and logs
+/engine/
+# build output and per-machine settings
+/build/
+/out/
+CMakeUserPresets.json
+tridrake.local.json
+*.obj
+*.exe
+*.dll
+*.pdb
+*.gguf

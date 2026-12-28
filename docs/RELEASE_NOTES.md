@@ -1,0 +1,21 @@
+TriDrake runs Qwen4-35B-A3B on Windows laptops with a Snapdragon X2: NPU and GPU read the prompt together, and the GPU writes the answer. With `--mode long-context` the CPU writes, for about twice the power, and long texts are read faster; this is the default for contexts of more than 262,144 tokens, except on processors with 6 fast cores. There is a chat page in the browser, where you can turn on web search, and a local server for coding tools (OpenAI and Anthropic APIs).
+
+**How to start**
+
+1. Unpack the ZIP file. Nothing is installed, and all libraries are in it.
+2. Open PowerShell in its folder and start `powershell -ExecutionPolicy Bypass -File get-models.ps1`. It downloads the recommended models from Hugging Face (three files, 43 GB; no programs or libraries), checks them and writes `tridrake.json`. Or name your own GGUF file of this model there, see `docs/MODELS.md`.
+3. `.\tridrake.exe` starts a conversation, `.\tridrake.exe --serve` the chat page and the server. `.\tridrake.exe --help` lists all options.
+
+Windows may warn about the program, because it has no paid signature. The checksum of the ZIP file is next to it.
+
+**Tested on** one laptop: Snapdragon X2 Elite Extreme X2E-94-100 with 48 GB.
+
+**Testers wanted: Snapdragon X2 Elite with 64 GB of memory.** The program adapts to the cores and the memory that Windows reports, but nobody has run it there yet. Please start
+
+```powershell
+.\tridrake.exe --check
+```
+
+It takes two to four minutes, tests whether NPU and GPU compute correctly, measures the speed and prints a report without personal data. Post the report as an issue, whether it says "Everything works" or not. Laptops with 32 GB do not have enough memory for this model yet.
+
+What works and what does not is in the README.

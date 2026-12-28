@@ -1,0 +1,2292 @@
+diff --git a/ggml/src/ggml-opencl/CMakeLists.txt b/ggml/src/ggml-opencl/CMakeLists.txt
+index 80db429..dee96d1 100644
+--- a/ggml/src/ggml-opencl/CMakeLists.txt
++++ b/ggml/src/ggml-opencl/CMakeLists.txt
+@@ -55,6 +55,7 @@ ggml_add_backend_library(${TARGET_NAME}
+                          ops/conv_2d_dw.cpp
+                          ops/conv_3d.cpp
+                          ops/mul_mat_id.cpp
++                         ops/tiles.cpp
+                          ops/scale.cpp
+                          ops/cpy.cpp
+                          ops/set.cpp
+@@ -249,6 +250,9 @@ set(GGML_OPENCL_KERNELS
+     top_k
+     top_k_mask
+     lightning_indexer
++    lightning_indexer_tile
++    gemm_q8_0_q8_1_dp4a_rows
++    gemm_tiles
+     tri
+     fill
+     arange
+@@ -547,6 +551,7 @@ if (GGML_OPENCL_USE_ADRENO_KERNELS)
+     list(APPEND GGML_OPENCL_KERNELS
+         flash_attn_gmem
+         flash_attn_gmem_decode
++        flash_attn_picks
+         gemm_xmem_f16_f32_os8
+         gemm_moe_mxfp4_f32_ns_coopmat
+         gemm_moe_mxfp4_f32_ns_coopmat_rp
+diff --git a/ggml/src/ggml-opencl/cl-common.h b/ggml/src/ggml-opencl/cl-common.h
+index ea24e1b..5af046a 100644
+--- a/ggml/src/ggml-opencl/cl-common.h
++++ b/ggml/src/ggml-opencl/cl-common.h
+@@ -173,6 +173,59 @@ struct ggml_cl_buffer {
+     }
+ };
+ 
++// What products with weights in the NPU's tile layout keep across calls, see ops/tiles.cpp
++struct ggml_opencl_tiles {
++    struct programs {
++        cl_kernel quant = nullptr;
++        cl_kernel gemm  = nullptr;
++    };
++    std::map<std::tuple<int, int, int>, programs> kernels;  // type of the weights, experts, fours of tokens per lane
++
++    // activations in 8 bits: words of four, a scale for 32, and scale * sum. For weights of 2 bits also the sums of 16
++    ggml_cl_buffer words, scales, sums;
++    cl_mem words_image = nullptr, scales_image = nullptr, sums_image = nullptr;
++    // whose they are; cleared per graph
++    const ggml_tensor * src1 = nullptr;
++    const ggml_tensor * ids  = nullptr;
++    int  n_inputs = 0;
++    bool halves   = false;
++
++    ~ggml_opencl_tiles() { release(); }
++
++    void release() {
++        for (cl_mem * image : { &words_image, &scales_image, &sums_image }) {
++            if (*image) { CL_CHECK(clReleaseMemObject(*image)); }
++            *image = nullptr;
++        }
++    }
++
++    // blocks of 32 values
++    void allocate(cl_context context, size_t blocks) {
++        if (blocks*32 <= words.size) {
++            return;
++        }
++        release();
++        src1 = nullptr;
++        words.allocate(context, blocks*32);
++        scales.allocate(context, blocks*4);
++        sums.allocate(context, blocks*4*3);
++        const auto image = [&](const ggml_cl_buffer & b, cl_channel_type type) {
++            const cl_image_format format = { CL_RGBA, type };
++            cl_image_desc desc = {};
++            desc.image_type  = CL_MEM_OBJECT_IMAGE1D_BUFFER;
++            desc.image_width = b.size/16;
++            desc.buffer      = b.buffer;
++            cl_int err;
++            cl_mem res = clCreateImage(context, CL_MEM_READ_ONLY, &format, &desc, NULL, &err);
++            CL_CHECK(err);
++            return res;
++        };
++        words_image  = image(words,  CL_UNSIGNED_INT32);
++        scales_image = image(scales, CL_FLOAT);
++        sums_image   = image(sums,   CL_FLOAT);
++    }
++};
++
+ // A 2D image kept across calls and grown when a larger one is needed. Users pass their own
+ // extents to the kernels, so the image may be larger than one call needs. One format per object.
+ struct ggml_cl_image2d {
+@@ -457,12 +510,17 @@ struct ggml_opencl_fa_kernels {
+     bool sparse_kernels_attempted = false;
+     cl_kernel kernel_flash_attn_sparse_compact = nullptr;
+     cl_kernel kernel_flash_attn_sparse_gather = nullptr;
+-    // prefill in on-chip global memory, key is (dk, dv, gqa)
+-    std::map<std::tuple<int, int, int>, cl_kernel> gmem_kernels;
++    // prefill in on-chip global memory, key is (dk, dv, gqa, over a list of the cells that a group of queries sees, cache in Q8_0)
++    std::map<std::tuple<int, int, int, bool, bool>, cl_kernel> gmem_kernels;
+     // the same for a few query rows, key is (dk, dv, rows per job)
+     std::map<std::tuple<int, int, int>, cl_kernel> gmem_decode_kernels;
+     ggml_cl_buffer gmem;
+     cl_mem gmem_counters = nullptr;
++    // the list of the cells that a group of queries sees (n_kv_max), see flash_attn_picks.cl
++    bool picks_attempted = false;
++    cl_kernel kernel_flash_attn_picks_scan = nullptr;
++    cl_kernel kernel_flash_attn_picks_join = nullptr;
++    ggml_cl_buffer picks_tmp, picks_tmp_see, picks_tmp_n, picks_list, picks_see, picks_n;
+     // generic prefill tile dims (f16 / f32 paths)
+     std::map<std::pair<int, int>, int>       bm;
+     std::map<std::pair<int, int>, int>       bn;
+@@ -765,6 +823,10 @@ struct ggml_backend_opencl_context {
+     ggml_opencl_top_k_kernels top_k = {};
+     ggml_opencl_top_k_mask_kernels top_k_mask = {};
+     ggml_opencl_lightning_indexer_kernels lightning_indexer = {};
++    std::map<std::string, cl_kernel> gemm_q8_0_rows;   // see gemm_q8_0_q8_1_dp4a_rows.cl
++    ggml_cl_buffer prealloc_gemm_rows;
++    ggml_opencl_tiles tiles;
++    std::map<std::tuple<int, int, int, int>, cl_kernel> lightning_indexer_tile;  // head size, heads, tokens per workgroup, F16 keys
+     ggml_opencl_argsort_kernels argsort = {};
+     ggml_opencl_dsv4_hc_kernels dsv4_hc = {};
+     ggml_opencl_sum_rows_kernels sum_rows = {};
+@@ -1039,6 +1101,13 @@ struct ggml_backend_opencl_context {
+                 fa.gmem.buffer = nullptr;
+                 fa.gmem.size = 0;
+             }
++            for (ggml_cl_buffer * b : { &fa.picks_tmp, &fa.picks_tmp_see, &fa.picks_tmp_n, &fa.picks_list, &fa.picks_see, &fa.picks_n }) {
++                if (b->buffer) {
++                    CL_CHECK(clReleaseMemObject(b->buffer));
++                    b->buffer = nullptr;
++                }
++            }
++
+             if (fa.gmem_counters) {
+                 CL_CHECK(clReleaseMemObject(fa.gmem_counters));
+                 fa.gmem_counters = nullptr;
+@@ -1084,6 +1153,9 @@ struct ggml_tensor_extra_cl {
+     // f16 copy of a 2-D f32 weight, read by the single-token GEMV instead of the f32
+     // data (which stays as is for every other use). Owned by this extra.
+     cl_mem f16_shadow = nullptr;
++    // image of the weights in the NPU's tile layout, see ops/tiles.cpp. Owned by this extra.
++    cl_mem tiles = nullptr;
++    bool   tiles_in_pairs = false;  // Q4_0 only, the caller said so
+ 
+     void reset() {
+         data_device = nullptr;
+@@ -1091,6 +1163,9 @@ struct ggml_tensor_extra_cl {
+         actual_size = 0;
+         if (f16_shadow) { clReleaseMemObject(f16_shadow); }
+         f16_shadow = nullptr;
++        if (tiles) { clReleaseMemObject(tiles); }
++        tiles = nullptr;
++        tiles_in_pairs = false;
+     }
+ };
+ 
+@@ -1859,6 +1934,9 @@ struct ggml_backend_opencl_buffer_context {
+     // each tensor is allocated a separate buffer. When flattening is enabled
+     // with small allocation, each tensor is backed by two cl_mem objects (for
+     // quants and scales) packed into a backend_opencl_buffer.
++    // memory that the CPU sees at this address, see ggml_backend_opencl_shared_buffer_type. The buffer goes around it.
++    void * shared = nullptr;
++
+     ggml_backend_opencl_buffer_context(cl_mem buf)
+         : name("OpenCL") {
+         buffer.push_back(buf);
+@@ -1877,6 +1955,7 @@ struct ggml_backend_opencl_buffer_context {
+             delete e;
+         }
+         for (ggml_tensor_extra_cl * e : temp_tensor_extras_in_use) {
++            e->reset();
+             delete e;
+         }
+         for (ggml_tensor_extra_cl_q4_0 * e : temp_tensor_extras_q4_0) {
+@@ -2631,6 +2710,15 @@ cl_mem ggml_cl_img_pool_get_or_create(
+         cl_mem data_device, cl_ulong offset0, size_t required_bytes,
+         cl_channel_type channel_data_type);
+ 
++// weights in the NPU's tile layout, ops/tiles.cpp
++bool ggml_cl_is_tiled(const ggml_tensor * tensor);
++size_t ggml_cl_tiled_size(const ggml_tensor * tensor);
++void ggml_cl_tiled_set(ggml_backend_opencl_context * backend_ctx, ggml_tensor * tensor, const void * data);
++void ggml_cl_mul_mat_tiled(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++void ggml_cl_mul_mat_id_tiled(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst);
++// groups the tokens by expert unless that is done, for prealloc_post_router, prealloc_emap and prealloc_total_tiles
++void ggml_cl_moe_reorder(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * ids);
++
+ void ggml_backend_opencl_buffer_set_tensor(
+         ggml_backend_buffer_t buffer, ggml_tensor * tensor,
+         const void * data, size_t offset, size_t size);
+diff --git a/ggml/src/ggml-opencl/ggml-opencl.cpp b/ggml/src/ggml-opencl/ggml-opencl.cpp
+index ec15ed3..c96e184 100644
+--- a/ggml/src/ggml-opencl/ggml-opencl.cpp
++++ b/ggml/src/ggml-opencl/ggml-opencl.cpp
+@@ -1366,6 +1366,9 @@ static bool ggml_opencl_can_fuse(const ggml_backend_opencl_context * backend_ctx
+         if (ggml_get_glu_op(glu) != GGML_GLU_OP_SWIGLU) {
+             return false;
+         }
++        if (ggml_cl_is_tiled(gate->src[0]) || ggml_cl_is_tiled(up->src[0])) {
++            return false;
++        }
+         // the fused kernel reads the standard noshuffle image layout; the tiled
+         // layout packs weights differently -> defer those to the per-op path
+         if (use_q4k_tiled(backend_ctx, gate->src[0]) || use_q4k_tiled(backend_ctx, up->src[0])) {
+@@ -1582,6 +1585,7 @@ static ggml_status ggml_backend_opencl_graph_compute(ggml_backend_t backend, ggm
+     ggml_backend_opencl_context *backend_ctx = (ggml_backend_opencl_context *)backend->context;
+     // a routing tensor of an earlier graph may share an address with one of this graph
+     backend_ctx->moe_reorder_ids = nullptr;
++    backend_ctx->tiles.src1 = nullptr;
+ 
+     ggml_cl_pin_self pin;
+ 
+@@ -2137,6 +2141,9 @@ static bool ggml_opencl_supports_op(ggml_backend_dev_t dev, const struct ggml_te
+                 return false;
+             }
+ #endif
++            if (ggml_cl_is_tiled(op->src[0])) {     // ops/tiles.cpp
++                return op->src[1]->type == GGML_TYPE_F32 && op->src[2]->type == GGML_TYPE_I32 && ggml_is_contiguous(op->src[1]);
++            }
+             if (op->src[0]->type == GGML_TYPE_Q4_0 ||
+                 op->src[0]->type == GGML_TYPE_Q8_0 ||
+                 op->src[0]->type == GGML_TYPE_MXFP4 ||
+@@ -2479,7 +2486,7 @@ static enum ggml_status ggml_backend_opencl_buffer_init_tensor(ggml_backend_buff
+         tensor->extra = view_extra;
+     } else {
+         {
+-            size_t offset = (char *) tensor->data - (char *) ggml_backend_opencl_buffer_get_base(buffer);
++            size_t offset = (char *) tensor->data - (char *) buffer->iface.get_base(buffer);
+ 
+             ggml_tensor_extra_cl * extra = ctx->ggml_opencl_alloc_temp_tensor_extra();
+             extra->offset = offset;
+@@ -2537,14 +2544,19 @@ static const char * ggml_backend_opencl_buffer_type_get_name(ggml_backend_buffer
+     GGML_UNUSED(buffer_type);
+ }
+ 
+-static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buffer_type, size_t size) {
+-    ggml_backend_opencl_context *backend_ctx = ggml_cl_init(buffer_type->device);
+-
++// kernels are loaded when the first buffer is created, whatever its type
++static void ggml_cl_load_kernels_once(ggml_backend_opencl_context * backend_ctx) {
+     if (!backend_ctx->program_cache_initialized) {
+         backend_ctx->program_cache = cl_program_cache_init(backend_ctx->device);
+         backend_ctx->program_cache_initialized = true;
+     }
+     load_cl_kernels(backend_ctx);
++}
++
++static ggml_backend_buffer_t ggml_backend_opencl_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buffer_type, size_t size) {
++    ggml_backend_opencl_context *backend_ctx = ggml_cl_init(buffer_type->device);
++
++    ggml_cl_load_kernels_once(backend_ctx);
+ 
+     // clCreateBuffer returns -61 for size 0
+     size = std::max(size, (size_t)1);
+@@ -2615,6 +2627,9 @@ static bool ggml_backend_opencl_buffer_type_supports_backend(ggml_backend_buffer
+ }
+ 
+ static size_t ggml_backend_opencl_buffer_type_get_alloc_size(ggml_backend_buffer_type_t buft, const ggml_tensor * tensor) {
++    if (ggml_cl_is_tiled(tensor)) {
++        return ggml_cl_tiled_size(tensor);
++    }
+     size_t size = ggml_nbytes(tensor);
+ #ifdef GGML_OPENCL_SOA_Q
+     // set_tensor carves quantized weights into per-component subbuffers (d/q,
+@@ -2643,6 +2658,59 @@ static ggml_backend_buffer_type_i ggml_backend_opencl_buffer_type_interface = {
+     /* .is_host             = */ NULL,
+ };
+ 
++// Memory that GPU and CPU share, at the same address: tensor->data is valid for the CPU whenever no graph is running.
++// Weights in the tile layout of ops/tiles.cpp may be written there directly.
++
++static void ggml_backend_opencl_shared_buffer_free_buffer(ggml_backend_buffer_t buffer) {
++    ggml_backend_opencl_context * backend_ctx = ggml_cl_init(buffer->buft->device);
++    void * shared = ((ggml_backend_opencl_buffer_context *) buffer->context)->shared;
++    clFinish(backend_ctx->queue);
++    ggml_backend_opencl_buffer_free_buffer(buffer);
++    clFinish(backend_ctx->queue);
++    clSVMFree(backend_ctx->context, shared);
++}
++
++static void * ggml_backend_opencl_shared_buffer_get_base(ggml_backend_buffer_t buffer) {
++    return ((ggml_backend_opencl_buffer_context *) buffer->context)->shared;
++}
++
++static ggml_backend_buffer_t ggml_backend_opencl_shared_buffer_type_alloc_buffer(ggml_backend_buffer_type_t buffer_type, size_t size) {
++    ggml_backend_opencl_context * backend_ctx = ggml_cl_init(buffer_type->device);
++    ggml_cl_load_kernels_once(backend_ctx);
++    if (!(backend_ctx->svm_caps & CL_DEVICE_SVM_FINE_GRAIN_BUFFER)) {
++        return nullptr;
++    }
++    size = std::max(size, (size_t) 1);
++    void * shared = clSVMAlloc(backend_ctx->context, CL_MEM_READ_WRITE | CL_MEM_SVM_FINE_GRAIN_BUFFER, size, 0);
++    if (shared == nullptr) {
++        return nullptr;
++    }
++    cl_int err;
++    cl_mem mem = clCreateBuffer(backend_ctx->context, CL_MEM_READ_WRITE | CL_MEM_USE_HOST_PTR, size, shared, &err);
++    if (err != CL_SUCCESS) {
++        clSVMFree(backend_ctx->context, shared);
++        return nullptr;
++    }
++    auto * ctx = new ggml_backend_opencl_buffer_context(mem);
++    ctx->shared = shared;
++    ggml_backend_buffer_i iface = ggml_backend_opencl_buffer_interface;
++    iface.free_buffer = ggml_backend_opencl_shared_buffer_free_buffer;
++    iface.get_base    = ggml_backend_opencl_shared_buffer_get_base;
++    return ggml_backend_buffer_init(buffer_type, iface, ctx, size);
++}
++
++// through ggml_backend_reg_get_proc_address
++static ggml_backend_buffer_type_t ggml_backend_opencl_shared_buffer_type(ggml_backend_dev_t dev) {
++    static std::mutex mutex;
++    static std::map<ggml_backend_dev_t, ggml_backend_buffer_type> types;
++    std::lock_guard<std::mutex> lock(mutex);
++    ggml_backend_buffer_type & type = types[dev];
++    type.iface              = ggml_backend_opencl_buffer_type_interface;
++    type.iface.alloc_buffer = ggml_backend_opencl_shared_buffer_type_alloc_buffer;
++    type.device             = dev;
++    return &type;
++}
++
+ //
+ // backend device
+ //
+@@ -2790,11 +2858,40 @@ static ggml_backend_dev_t ggml_backend_opencl_reg_device_get(ggml_backend_reg_t
+     GGML_UNUSED(index);
+ }
+ 
++// For programs that run kernels of their own on the memory of this library: its context, device and queue.
++// through ggml_backend_reg_get_proc_address
++static void ggml_backend_opencl_handles(ggml_backend_dev_t dev, cl_context * context, cl_device_id * device, cl_command_queue * queue) {
++    ggml_backend_opencl_context * backend_ctx = ggml_cl_init(dev);
++    *context = backend_ctx->context;
++    *device  = backend_ctx->device;
++    *queue   = backend_ctx->queue;
++}
++
++// The tiles of this Q4_0 weight in shared memory lie in pairs, see kernels/gemm_tiles.cl
++static void ggml_backend_opencl_tiles_in_pairs(ggml_tensor * tensor) {
++    ((ggml_tensor_extra_cl *) tensor->extra)->tiles_in_pairs = true;
++}
++
++static void * ggml_backend_opencl_reg_get_proc_address(ggml_backend_reg_t reg, const char * name) {
++    if (strcmp(name, "ggml_backend_opencl_tiles_in_pairs") == 0) {
++        return (void *) ggml_backend_opencl_tiles_in_pairs;
++    }
++    if (strcmp(name, "ggml_backend_opencl_handles") == 0) {
++        return (void *) ggml_backend_opencl_handles;
++    }
++    if (strcmp(name, "ggml_backend_opencl_shared_buffer_type") == 0) {
++        return (void *) ggml_backend_opencl_shared_buffer_type;
++    }
++    return nullptr;
++
++    GGML_UNUSED(reg);
++}
++
+ static struct ggml_backend_reg_i ggml_backend_opencl_reg_i = {
+     /* .get_name         = */ ggml_backend_opencl_reg_get_name,
+     /* .device_count     = */ ggml_backend_opencl_reg_device_count,
+     /* .device_get       = */ ggml_backend_opencl_reg_device_get,
+-    /* .get_proc_address = */ NULL,
++    /* .get_proc_address = */ ggml_backend_opencl_reg_get_proc_address,
+ };
+ 
+ ggml_backend_reg_t ggml_backend_opencl_reg(void) {
+diff --git a/ggml/src/ggml-opencl/kernels/flash_attn_gmem.cl b/ggml/src/ggml-opencl/kernels/flash_attn_gmem.cl
+index 729289c..bc2381a 100644
+--- a/ggml/src/ggml-opencl/kernels/flash_attn_gmem.cl
++++ b/ggml/src/ggml-opencl/kernels/flash_attn_gmem.cl
+@@ -13,6 +13,11 @@
+ // With few workgroups, the host splits the keys of each block of rows between n_split workgroups of the same dispatch.
+ // Each split leaves its row maximum, row sum and sum of P*V in its slot. The last split to finish merges them and writes the output.
+ // A counter in device memory finds the last split, because atomics on on-chip global memory are not defined.
++//
++// With PICKS a tile is 64 blocks of 4 cells from a list, see flash_attn_picks.cl, instead of 256 cells in a row. The list has all
++// that the queries of the workgroup see, so the work follows the number of visible cells, not the length of the cache.
++//
++// With KV8 the cache is Q8_0: blocks of a half, the scale, and 32 values. The strides of K and V are then in bytes.
+ 
+ #pragma OPENCL EXTENSION cl_khr_fp16 : enable
+ #pragma OPENCL EXTENSION cl_khr_subgroups : enable
+@@ -73,6 +78,22 @@ inline uint pack4(float4 x) {
+     return as_uint(convert_char4_sat_rte(x));
+ }
+ 
++#ifdef KV8
++#define KV_ARG(x) global const uchar * x
++// four values of a row of blocks, the blocks begin at even addresses
++inline float4 q8_four(global const uchar * row, int four) {
++    row += four/8*34;
++    const uint w = as_uint(vload2(four%8, (global const ushort *) row + 1));
++    return convert_float4(as_char4(w))*vload_half(0, (global const half *) row);
++}
++#define K_FOUR(cell, four) q8_four(k + hk*k_nb2 + (cell)*k_nb1, four)
++#define V_FOUR(cell, four) q8_four(v + hk*v_nb2 + (cell)*v_nb1, four)
++#else
++#define KV_ARG(x) read_only image1d_buffer_t x
++#define K_FOUR(cell, four) read_imagef(k, hk*k_nb2 + (four) + (cell)*k_nb1)
++#define V_FOUR(cell, four) read_imagef(v, hk*v_nb2 + (four) + (cell)*v_nb1)
++#endif
++
+ inline uint pack4u(float4 x) {
+     return as_uint(convert_uchar4_sat_rte(x*255.0f));
+ }
+@@ -86,14 +107,17 @@ inline float amax4(float4 x) {
+ __attribute__((reqd_work_group_size(SG*NSG, 1, 1)))
+ kernel void kernel_flash_attn_gmem(
+         global const char * q, ulong off_q, ulong q_nb1, ulong q_nb2,
+-        read_only image1d_buffer_t k, int k_nb1, int k_nb2,    // strides in half4 texels
+-        read_only image1d_buffer_t v, int v_nb1, int v_nb2,
++        KV_ARG(k), int k_nb1, int k_nb2,    // strides in half4 texels
++        KV_ARG(v), int v_nb1, int v_nb2,
+         global const char * mask, ulong off_mask, ulong mask_nb1,
+         global const char * sinks, ulong off_sinks,
+         global char * dst, ulong off_dst, ulong dst_nb1, ulong dst_nb2,
+         global uint * scratch, int job0,    // the groups of one dispatch have a slot each
+         global atomic_uint * done,          // a counter for each job of a dispatch, 0 before and after
+         int n_q, int n_kv, int n_head_kv, int n_split, float scale, int has_mask, int has_sinks
++#ifdef PICKS
++        , global const int * pick, global const uint4 * see, global const int * n_pick, int pick_cap
++#endif
+ ) {
+     const int job   = get_group_id(0);
+     const int split = (job0 + job) % n_split;
+@@ -101,10 +125,20 @@ kernel void kernel_flash_attn_gmem(
+     const int row00 = (job0 + job) / n_split / n_head_kv*ROWS;
+     const int nrow  = n_q*GQA;
+ 
++#ifdef PICKS
++    pick += (size_t) (row00/ROWS)*pick_cap;
++    see  += (size_t) (row00/ROWS)*pick_cap;
++    const int n_key = n_pick[row00/ROWS]*4;
++    #define CELL(key) (pick[(key)/4]*4 + (key)%4)
++#else
++    const int n_key = n_kv;
++    #define CELL(key) (key)
++#endif
++
+     // keys of this split, whole tiles
+-    const int per  = ((n_kv + KEYS - 1)/KEYS + n_split - 1)/n_split*KEYS;
++    const int per  = ((n_key + KEYS - 1)/KEYS + n_split - 1)/n_split*KEYS;
+     const int key0 = split*per;
+-    const int key1 = min(n_kv, key0 + per);
++    const int key1 = min(n_key, key0 + per);
+ 
+     q    += off_q;
+     dst  += off_dst;
+@@ -121,14 +155,20 @@ kernel void kernel_flash_attn_gmem(
+             const int b = i / 8;
+             const int c = id % 8;
+             const int n = i % 8*8 + id/8;
+-            const int key = n*n_kv/64;
++            const int key = n*n_key/64;
+             const int row = min(row0 + n*(ROWS/64), nrow - 1);
+             float4 x = 0.0f, y = 0.0f;
+             if (b*32 + c*4 < DK) {
++#ifdef PICKS
++                if (key < n_key) {
++                    x = fabs(K_FOUR(CELL(key), b*8 + c));
++                }
++#else
+                 global const ushort * m = (global const ushort *)(mask + min((row0 + ROWS - 1)/GQA, n_q - 1)*mask_nb1);
+                 if (!has_mask || m[key] != 0xfc00) {
+-                    x = fabs(read_imagef(k, hk*k_nb2 + key*k_nb1 + b*8 + c));
++                    x = fabs(K_FOUR(key, b*8 + c));
+                 }
++#endif
+                 y = fabs(((global const float4 *)(q + (row/GQA)*q_nb1 + (hk*GQA + row%GQA)*q_nb2))[b*8 + c]);
+             }
+             vstore4(x, i*SG + id, sf + MK);
+@@ -197,6 +237,24 @@ kernel void kernel_flash_attn_gmem(
+     }
+ 
+     for (int t = key0; t < key1; t += KEYS) {
++#ifdef PICKS
++        // a lane takes a block of 4 cells, bit j is set when any query sees cell j
++        {
++            STEP_VARS(0);
++            if (sg == 0) {
++                const uint4 x = t + 4*id < n_key ? see[t/4 + id] : (uint4)(0);
++                s[SEEN + id] = (x.x ? 1 : 0) | (x.y ? 2 : 0) | (x.z ? 4 : 0) | (x.w ? 8 : 0);
++            }
++            FENCE();
++            if (sg == 0 && id < BLKS) {
++                const uint8 n  = vload8(id, s + SEEN) << (uint8)(0, 4, 8, 12, 16, 20, 24, 28);
++                const uint4 n4 = n.lo | n.hi;
++                const uint2 n2 = n4.lo | n4.hi;
++                s[VIS + id] = n2.x | n2.y;
++            }
++            FENCE();
++        }
++#else
+         // scan: 4 keys per lane, bit j is set when any query sees key j
+         {
+             STEP_VARS(0);
+@@ -238,6 +296,7 @@ kernel void kernel_flash_attn_gmem(
+                 continue;
+             }
+         }
++#endif
+ 
+         // pack K: a lane takes 4 values of 4 keys, 8 lanes make a scale
+         {
+@@ -248,12 +307,11 @@ kernel void kernel_flash_attn_gmem(
+                 const int blk = i % BLKS;
+                 const int c   = id % 8;
+                 const uint on = b*32 + c*4 < DK ? s[VIS + blk] >> id/8 : 0;
+-                const int at = hk*k_nb2 + (t + blk*32 + id/8)*k_nb1 + b*8 + c;
+                 const float4 f = vload4((KB + b)*8 + c, sf + EQ);
+                 float4 x[4];
+                 #pragma unroll
+                 for (int j = 0; j < 4; ++j) {
+-                    x[j] = on >> j*8 & 1 ? read_imagef(k, at + j*8*k_nb1)*f : 0.0f;
++                    x[j] = on >> j*8 & 1 ? K_FOUR(CELL(t + blk*32 + j*8 + id/8), b*8 + c)*f : 0.0f;
+                 }
+                 #pragma unroll
+                 for (int j = 0; j < 4; ++j) {
+@@ -279,12 +337,11 @@ kernel void kernel_flash_attn_gmem(
+                 const int  c   = i / BLKS*16 + id%16;
+                 if (c < VB*2) {
+                     const uint on = c*4 < DV ? s[VIS + blk] >> id/16*8 : 0;
+-                    const int  at = hk*v_nb2 + (t + blk*32 + id/16*8)*v_nb1 + c;
+                     float4 x[8];
+                     float4 m = 0.0f;
+                     #pragma unroll
+                     for (int j = 0; j < 8; ++j) {
+-                        x[j] = on >> j & 1 ? read_imagef(v, at + j*v_nb1) : 0.0f;
++                        x[j] = on >> j & 1 ? V_FOUR(CELL(t + blk*32 + id/16*8 + j), c) : 0.0f;
+                         m = max(m, fabs(x[j]));
+                     }
+                     m = max(m, SHUFFLE4(m, 16));
+@@ -344,16 +401,24 @@ kernel void kernel_flash_attn_gmem(
+                 STEP_VARS(8);
+                 const int key = t + 4*id;
+                 const int blk = id/8;
++#ifdef PICKS
++                const uint4 bits = key < n_key ? see[key/4] : (uint4)(0);
++#endif
+                 #pragma unroll
+                 for (int r = 0; r < RQ; ++r) {
+                     const int row = (u + zero)*RQ + r;
+                     float4 x = NEG;
++#ifdef PICKS
++                    // the bit of this row's query becomes the sign
++                    x = select(x, acc[r], as_int4(bits << (uint4)(31 - row/GQA)));
++#else
+                     if (key < n_kv) {
+                         x = acc[r];
+                         if (has_mask) {
+                             x += vload_half4(0, (global const half *)(mask + (min(row0 + row, nrow - 1)/GQA)*mask_nb1) + key);
+                         }
+                     }
++#endif
+                     float m = max(max(max(x.x, x.y), max(x.z, x.w)), NEG);
+                     m = max(m, sub_group_shuffle_xor(m, 1));
+                     m = max(m, sub_group_shuffle_xor(m, 2));
+diff --git a/ggml/src/ggml-opencl/kernels/flash_attn_picks.cl b/ggml/src/ggml-opencl/kernels/flash_attn_picks.cl
+new file mode 100644
+index 0000000..b483e7d
+--- /dev/null
++++ b/ggml/src/ggml-opencl/kernels/flash_attn_picks.cl
+@@ -0,0 +1,85 @@
++// Which cells can a group of neighbouring queries see?
++//
++// With sparse attention (n_kv_max) every query sees a few thousand cells that lie scattered over the whole cache, and neighbouring
++// queries share many of them. These kernels turn the mask into one short list per group: the blocks of 4 cells that any query of the
++// group sees, in order, and for each cell of a block one bit per query. flash_attn_gmem.cl (PICKS) then reads only the listed cells.
++//
++//   scan: a lane takes a block, a workgroup 64 blocks. It writes the visible ones to the start of its 64 places, and their number.
++//   join: a workgroup takes a group of queries and moves these pieces together. The order does not depend on timing.
++
++#pragma OPENCL EXTENSION cl_khr_subgroups : enable
++
++#define SG 64
++
++__attribute__((reqd_work_group_size(SG, 1, 1)))
++kernel void kernel_flash_attn_picks_scan(
++        global const char * mask, ulong off_mask, ulong mask_nb1,
++        global int   * tmp,         // [groups][cap] block
++        global uint4 * tmp_see,     // [groups][cap] queries that see each of its 4 cells
++        global int   * tmp_n,       // [groups][cap/64]
++        int n_q, int n_blk, int cap, int queries
++) {
++    const int id = get_local_id(0);
++    const int b  = get_global_id(0);
++    const int g  = get_global_id(1);
++    const int n  = min(queries, n_q - g*queries);
++
++    uint4 see = 0;
++    if (b < n_blk) {
++        global const char * m = mask + off_mask + (ulong) (g*queries)*mask_nb1 + (ulong) b*8;
++        #pragma unroll 4
++        for (int i = 0; i < n; ++i) {
++            const ushort4 x = vload4(0, (global const ushort *)(m + (ulong) i*mask_nb1));
++            see |= as_uint4(convert_int4(x != (ushort4)(0xfc00))) & (uint4)(1u << i);
++        }
++    }
++    const int on    = (see.x | see.y | see.z | see.w) != 0 ? 1 : 0;
++    const int at    = sub_group_scan_exclusive_add(on);
++    const int total = sub_group_reduce_add(on);
++    const int first = g*cap + b/SG*SG;
++    if (on) {
++        tmp[first + at]     = b;
++        tmp_see[first + at] = see;
++    }
++    if (id == 0) {
++        tmp_n[g*(cap/SG) + b/SG] = total;
++    }
++}
++
++__attribute__((reqd_work_group_size(SG, 1, 1)))
++kernel void kernel_flash_attn_picks_join(
++        global const int   * tmp,
++        global const uint4 * tmp_see,
++        global const int   * tmp_n,
++        global int   * pick,        // [groups][cap]
++        global uint4 * see,         // [groups][cap]
++        global int   * n_pick,      // [groups]
++        int cap
++) {
++    const int id     = get_local_id(0);
++    const int g      = get_group_id(0);
++    const int chunks = cap/SG;
++
++    int base = 0;
++    #pragma unroll 1
++    for (int r = 0; r < chunks; r += SG) {
++        const int c  = r + id;
++        const int n  = c < chunks ? tmp_n[g*chunks + c] : 0;
++        const int to = g*cap + base + sub_group_scan_exclusive_add(n);
++        base += sub_group_reduce_add(n);
++        #pragma unroll 1
++        for (int i = 0; i < n; ++i) {
++            pick[to + i] = tmp[g*cap + c*SG + i];
++            see[to + i]  = tmp_see[g*cap + c*SG + i];
++        }
++    }
++    // the last tile reads 64 blocks: nobody sees those behind the end
++    const int at = base/SG*SG + id;
++    if (at >= base && at < cap) {
++        pick[g*cap + at] = 0;
++        see[g*cap + at]  = 0;
++    }
++    if (id == 0) {
++        n_pick[g] = base;
++    }
++}
+diff --git a/ggml/src/ggml-opencl/kernels/gemm_q8_0_q8_1_dp4a_rows.cl b/ggml/src/ggml-opencl/kernels/gemm_q8_0_q8_1_dp4a_rows.cl
+new file mode 100644
+index 0000000..1f358fc
+--- /dev/null
++++ b/ggml/src/ggml-opencl/kernels/gemm_q8_0_q8_1_dp4a_rows.cl
+@@ -0,0 +1,139 @@
++// Q8_0 weights in plain row order times many tokens, with 8-bit activations (quant_a_q8_1.cl) and integer dot products.
++// For weights with too few rows for the transposed layout, such as hyper-connections with 260 rows.
++// A workgroup multiplies R rows with 256 tokens over a part of the columns. That gives enough workgroups for all compute units, and
++// kernel_gemm_rows_sum adds the parts. The host sets R (32, and 4 for the rows that are left) and PARTS.
++
++#pragma OPENCL EXTENSION cl_khr_fp16 : enable
++#pragma OPENCL EXTENSION cl_khr_subgroups : enable
++#pragma OPENCL EXTENSION cl_khr_subgroup_shuffle : enable
++#pragma OPENCL EXTENSION cl_khr_integer_dot_product : enable
++
++#define SG 64
++
++// 32 neighbouring values share a scale, as in quant_a_q8_1.cl. The words of all tokens lie side by side: [K/4][NP], scales [K/32][NP].
++// Then the 64 lanes of a workgroup read one piece of memory instead of 256 pieces with a large power of two between them.
++__attribute__((reqd_work_group_size(SG, 1, 1)))
++kernel void kernel_gemm_rows_quant(
++        global const float * src, ulong off_src,
++        global uint * q, global half * d, int K, int N, int NP
++) {
++    const int t = get_global_id(0);
++    const int b = get_global_id(1);
++    if (t >= N) {
++        return;
++    }
++    src = (global const float *)((global const char *) src + off_src) + (size_t) t*K + b*32;
++    const float16 x = vload16(0, src);
++    const float16 y = vload16(1, src);
++    const float16 a  = fmax(fabs(x), fabs(y));
++    const float8  a8 = fmax(a.lo, a.hi);
++    const float4  a4 = fmax(a8.lo, a8.hi);
++    const float2  a2 = fmax(a4.lo, a4.hi);
++    const float   m  = fmax(a2.x, a2.y);
++    const float   f  = m > 0.0f ? 127.0f/m : 0.0f;
++    const char16  qx = convert_char16_sat_rte(x*f);
++    const char16  qy = convert_char16_sat_rte(y*f);
++    const uint4 wx = as_uint4(qx);
++    const uint4 wy = as_uint4(qy);
++    q += (size_t) b*8*NP + t;
++    q[0]             = wx.x;
++    q[NP]            = wx.y;
++    q[(size_t) NP*2] = wx.z;
++    q[(size_t) NP*3] = wx.w;
++    q[(size_t) NP*4] = wy.x;
++    q[(size_t) NP*5] = wy.y;
++    q[(size_t) NP*6] = wy.z;
++    q[(size_t) NP*7] = wy.w;
++    vstore_half(m/127.0f, (size_t) b*NP + t, d);
++}
++
++__attribute__((reqd_work_group_size(SG, 1, 1)))
++kernel void kernel_gemm_rows_sum(global const float * src, global float * dst, ulong off_d, int n) {
++    const int i = get_global_id(0);
++    dst = (global float *)((global char *) dst + off_d);
++    if (i < n/4) {
++        float4 x = 0.0f;
++        #pragma unroll
++        for (int p = 0; p < PARTS; ++p) {
++            x += vload4(i, src + (size_t) p*n);
++        }
++        vstore4(x, i, dst);
++    }
++}
++
++__attribute__((reqd_work_group_size(SG, 1, 1)))
++kernel void kernel_gemm_q8_0_q8_1_dp4a_rows(
++        global const uint * aq, global const half * ad,     // weights [M][K], a scale for 32 of them
++        global const uint * bq, global const half * bd,     // activations, see kernel_gemm_rows_quant
++        global float * dst,                                 // [PARTS][N][M]
++        int K, int M, int N, int NP, int first
++) {
++    const int id  = get_local_id(0);
++    const int tok = get_group_id(0)*SG*4 + id*4;            // a lane has 4 tokens
++    const int row = first + get_group_id(1)*R;
++    const int per = (K/32 + PARTS - 1)/PARTS;
++    const int b0  = get_group_id(2)*per;
++    const int b1  = min(K/32, b0 + per);
++    dst += (size_t) get_group_id(2)*N*M;
++
++    float4 acc[R];
++    #pragma unroll
++    for (int r = 0; r < R; ++r) {
++        acc[r] = 0.0f;
++    }
++
++    const int4 on = (int4)(tok < N, tok + 1 < N, tok + 2 < N, tok + 3 < N);
++    const int  mine = min(row + min(id, R - 1), M - 1);     // the row whose scale this lane reads
++
++    #pragma unroll 1
++    for (int b = b0; b < b1; ++b) {
++        global const uint * y = bq + (size_t) b*8*NP + tok;
++        const uint4 y0 = vload4(0, y);
++        const uint4 y1 = vload4(0, y + NP);
++        const uint4 y2 = vload4(0, y + (size_t) NP*2);
++        const uint4 y3 = vload4(0, y + (size_t) NP*3);
++        const uint4 y4 = vload4(0, y + (size_t) NP*4);
++        const uint4 y5 = vload4(0, y + (size_t) NP*5);
++        const uint4 y6 = vload4(0, y + (size_t) NP*6);
++        const uint4 y7 = vload4(0, y + (size_t) NP*7);
++        const float4 yd = vload_half4(0, bd + (size_t) b*NP + tok);
++        const float ws = vload_half(0, ad + (size_t) mine*(K/32) + b);
++
++#if R == 32
++        // half a block of a row per lane
++        const uint4 w = vload4(0, aq + (size_t) min(row + id/2, M - 1)*(K/4) + b*8 + id%2*4);
++        #define WORDS(r) \
++            const uint4 lo = (uint4)(sub_group_shuffle(w.x, r*2),     sub_group_shuffle(w.y, r*2),     sub_group_shuffle(w.z, r*2),     sub_group_shuffle(w.w, r*2)); \
++            const uint4 hi = (uint4)(sub_group_shuffle(w.x, r*2 + 1), sub_group_shuffle(w.y, r*2 + 1), sub_group_shuffle(w.z, r*2 + 1), sub_group_shuffle(w.w, r*2 + 1));
++#else
++        // a word per lane
++        const uint w = aq[(size_t) min(row + min(id/8, R - 1), M - 1)*(K/4) + b*8 + id%8];
++        #define WORDS(r) \
++            const uint4 lo = (uint4)(sub_group_shuffle(w, r*8),     sub_group_shuffle(w, r*8 + 1), sub_group_shuffle(w, r*8 + 2), sub_group_shuffle(w, r*8 + 3)); \
++            const uint4 hi = (uint4)(sub_group_shuffle(w, r*8 + 4), sub_group_shuffle(w, r*8 + 5), sub_group_shuffle(w, r*8 + 6), sub_group_shuffle(w, r*8 + 7));
++#endif
++        #pragma unroll
++        for (int r = 0; r < R; ++r) {
++            WORDS(r)
++            int4 raw = 0;
++            #define STEP(j, word) \
++                raw.x = dot_acc_sat_4x8packed_ss_int(y##j.x, word, raw.x); \
++                raw.y = dot_acc_sat_4x8packed_ss_int(y##j.y, word, raw.y); \
++                raw.z = dot_acc_sat_4x8packed_ss_int(y##j.z, word, raw.z); \
++                raw.w = dot_acc_sat_4x8packed_ss_int(y##j.w, word, raw.w);
++            STEP(0, lo.x) STEP(1, lo.y) STEP(2, lo.z) STEP(3, lo.w) STEP(4, hi.x) STEP(5, hi.y) STEP(6, hi.z) STEP(7, hi.w)
++            acc[r] += convert_float4(raw)*(yd*sub_group_shuffle(ws, r));
++        }
++    }
++
++    #pragma unroll 1
++    for (int r = 0; r < R; ++r) {
++        if (row + r < M) {
++            global float * d = dst + (size_t) tok*M + row + r;
++            if (on.x) { d[0]           = acc[r].x; }
++            if (on.y) { d[M]           = acc[r].y; }
++            if (on.z) { d[(size_t) M*2] = acc[r].z; }
++            if (on.w) { d[(size_t) M*3] = acc[r].w; }
++        }
++    }
++}
+diff --git a/ggml/src/ggml-opencl/kernels/gemm_tiles.cl b/ggml/src/ggml-opencl/kernels/gemm_tiles.cl
+new file mode 100644
+index 0000000..cbf8f58
+--- /dev/null
++++ b/ggml/src/ggml-opencl/kernels/gemm_tiles.cl
+@@ -0,0 +1,404 @@
++// Matrix products with weights in the tile layout of Qualcomm's NPU (htp-repack.cpp in ggml-hexagon), so that GPU and NPU can use one copy.
++//
++// A tile covers 32 rows and 32 inputs. A word holds four neighbouring inputs of one row, and the words of all 32 rows lie side by side:
++//   Q8_0  words [8][32], fp16 scales [32]
++//   Q4_K  words [4][32], word p has inputs 4*2p.. in its low and 4*(2p+1).. in its high half-bytes; then fp16 {scale, -min} [32]
++//   Q4_0  words as Q4_K, fp16 scales [32]; values are 8 too large. The GPU fetches lines of 128 bytes, and every second tile begins in the middle of
++//         one, which costs a tenth of the time. So weights that the NPU does not read can lie in pairs of tiles: words, words, scales, scales
++//   Q5_K  as Q4_K, then words [32] with the fifth bits, bit g of a byte for word g
++//   Q6_K  words [4][32] as Q4_K, words [2][32] with the upper two bits, fp16 scales [2][32] for 16 inputs each; values are 32 too large
++//   Q3_K  words [2][32], each with inputs of four neighbouring words, 2 bits; words [32] whose bit g says that word g is 4 less; fp16 scales [2][32]
++//   Q2_K  words [2][32] as Q3_K; bytes [2][32] with scale and minimum for 16 inputs, 4 bits each; fp16 [8], what these are multiplied with: tile k of
++//         the 8 tiles for 256 inputs has the scale's for rows 8k and up, tile 4 + k the minimum's, negated
++// Matrices are [experts][rows/32][inputs/32] tiles.
++//
++// So a texel of four words has one word for each of four rows. The activations, in 8 bits, lie the same way: a texel has one word for each of
++// four tokens, [token tile][inputs/32][8 words][32 tokens]. Two texels give 16 products, which needs no local memory.
++//
++// The host sets KIND (2, 3, 4, 40 for Q4_0, 41 for its pairs, 5, 6 or 8), MOE (0 or 1), and TQ: how many fours of tokens a lane has. TQ = 0 is for writing: one token in all, so
++// only the first of a tile counts. There a workgroup takes 32 rows, 8 lanes side by side, and the inputs in 8 shares: one after the
++// other, a row of 8192 inputs takes too long.
++
++#pragma OPENCL EXTENSION cl_khr_fp16 : enable
++#pragma OPENCL EXTENSION cl_khr_integer_dot_product : enable
++
++#define TOKENS 32
++#define EMPTY 0xFFFFFFFFu
++
++// texels of a tile
++#if KIND == 4
++#define TILE 40
++#elif KIND == 40 || KIND == 41
++#define TILE 36
++#elif KIND == 5
++#define TILE 48
++#elif KIND == 6
++#define TILE 56
++#elif KIND == 3
++#define TILE 32
++#elif KIND == 2
++#define TILE 21
++#else
++#define TILE 68
++#endif
++
++// ---- activations to 8 bits; with MOE in the order of the experts
++
++// 32 values as 8 words; their scale, and scale * sum
++inline uint8 to_words(global const float * p, float * scale, float * scaled_sum, float * scaled_first) {
++    const float16 x  = vload16(0, p);
++    const float16 y  = vload16(1, p);
++    const float16 a  = fmax(fabs(x), fabs(y));
++    const float8  a8 = fmax(a.lo, a.hi);
++    const float4  a4 = fmax(a8.lo, a8.hi);
++    const float2  a2 = fmax(a4.lo, a4.hi);
++    const float   m  = fmax(a2.x, a2.y);
++    const float   f  = m > 0.0f ? 127.0f/m : 0.0f;
++    const uint8   q  = (uint8)(as_uint4(convert_char16_sat_rte(x*f)), as_uint4(convert_char16_sat_rte(y*f)));
++    int sum = 0;
++    sum = dot_acc_sat_4x8packed_ss_int(q.s0, 0x01010101u, sum);
++    sum = dot_acc_sat_4x8packed_ss_int(q.s1, 0x01010101u, sum);
++    sum = dot_acc_sat_4x8packed_ss_int(q.s2, 0x01010101u, sum);
++    sum = dot_acc_sat_4x8packed_ss_int(q.s3, 0x01010101u, sum);
++    *scaled_first = m/127.0f*sum;                   // the first 16 values
++    sum = dot_acc_sat_4x8packed_ss_int(q.s4, 0x01010101u, sum);
++    sum = dot_acc_sat_4x8packed_ss_int(q.s5, 0x01010101u, sum);
++    sum = dot_acc_sat_4x8packed_ss_int(q.s6, 0x01010101u, sum);
++    sum = dot_acc_sat_4x8packed_ss_int(q.s7, 0x01010101u, sum);
++    *scale      = m/127.0f;
++    *scaled_sum = m/127.0f*sum;
++    return q;
++}
++
++// A lane takes four tokens and writes whole texels. Neighbouring lanes read neighbouring inputs: with tokens side by side, a power of two
++// apart in memory, this took 2.5 times as long.
++kernel void kernel_tiles_quant(
++        global const float * src, ulong off_src,
++        global uint * qa, global float * da, global float * sa,     // words, scales, scale * sum
++#if MOE
++        global const uint * slots, global const int * total,
++        int per_token,                                  // 1: every use of an expert has its own input row, or how many share one
++#endif
++        int KB, int N                                   // inputs/32, tokens
++#if KIND == 2
++        , int area                                      // behind so many texels of sa follow the sums of the first 16 values, then of the others
++#endif
++) {
++    const int k = get_global_id(0);
++    const int t = get_global_id(1)*4;
++#if MOE
++    if (k >= KB || t >= total[0]*TOKENS) {
++        return;
++    }
++    const uint4 slot = vload4(0, slots + t);
++    const int4  on   = slot != (uint4)(EMPTY);
++    const uint4 row  = slot/(uint) per_token;
++#else
++    if (k >= KB || t >= (N + TOKENS - 1)/TOKENS*TOKENS) {
++        return;
++    }
++    const uint4 row = (uint4)(t, t + 1, t + 2, t + 3);
++    const int4  on  = row < (uint4)((uint) N);
++#endif
++    src = (global const float *)((global const char *) src + off_src) + k*32;
++    uint8  q0 = 0, q1 = 0, q2 = 0, q3 = 0;
++    float4 d = 0.0f;
++    float4 s = 0.0f;
++    float4 h = 0.0f;
++    float  e, g, f;
++    if (on.x) { q0 = to_words(src + (size_t) row.x*KB*32, &e, &g, &f); d.x = e; s.x = g; h.x = f; }
++    if (on.y) { q1 = to_words(src + (size_t) row.y*KB*32, &e, &g, &f); d.y = e; s.y = g; h.y = f; }
++    if (on.z) { q2 = to_words(src + (size_t) row.z*KB*32, &e, &g, &f); d.z = e; s.z = g; h.z = f; }
++    if (on.w) { q3 = to_words(src + (size_t) row.w*KB*32, &e, &g, &f); d.w = e; s.w = g; h.w = f; }
++
++    const size_t piece = ((size_t) (t/TOKENS)*KB + k)*(TOKENS/4) + t%TOKENS/4;      // texels
++    const size_t at    = ((size_t) (t/TOKENS)*KB + k)*(TOKENS/4)*8 + t%TOKENS/4;
++    vstore4((uint4)(q0.s0, q1.s0, q2.s0, q3.s0), at,                qa);
++    vstore4((uint4)(q0.s1, q1.s1, q2.s1, q3.s1), at + TOKENS/4,     qa);
++    vstore4((uint4)(q0.s2, q1.s2, q2.s2, q3.s2), at + TOKENS/4*2,   qa);
++    vstore4((uint4)(q0.s3, q1.s3, q2.s3, q3.s3), at + TOKENS/4*3,   qa);
++    vstore4((uint4)(q0.s4, q1.s4, q2.s4, q3.s4), at + TOKENS/4*4,   qa);
++    vstore4((uint4)(q0.s5, q1.s5, q2.s5, q3.s5), at + TOKENS/4*5,   qa);
++    vstore4((uint4)(q0.s6, q1.s6, q2.s6, q3.s6), at + TOKENS/4*6,   qa);
++    vstore4((uint4)(q0.s7, q1.s7, q2.s7, q3.s7), at + TOKENS/4*7,   qa);
++    vstore4(d, piece, da);
++    vstore4(s, piece, sa);
++#if KIND == 2
++    vstore4(h,     piece + area,   sa);
++    vstore4(s - h, piece + area*2, sa);
++#endif
++}
++
++// ---- the product
++
++#define W(i) read_imageui(w, (int) (i))
++#define LOW 0x0F0F0F0Fu
++
++// sum += words of 4 rows * a word of one token. No parameter may be called x, y, z or w.
++#define DOT(sum, rows, one) \
++    sum.x = dot_acc_sat_4x8packed_ss_int(rows.x, one, sum.x); \
++    sum.y = dot_acc_sat_4x8packed_ss_int(rows.y, one, sum.y); \
++    sum.z = dot_acc_sat_4x8packed_ss_int(rows.z, one, sum.z); \
++    sum.w = dot_acc_sat_4x8packed_ss_int(rows.w, one, sum.w);
++
++// WORD: all tokens of the lane with word j of its rows. The words of the tokens are read only here: all at once they need too many registers.
++// SUM: the block's sums times the scales of rows and tokens, plus the rows' minimum times the token's sum.
++#if TQ == 0
++#define LANE 1
++#define WORD(rows, j) { const uint act = read_imageui(qa, pa + k*64 + (j)*8).x; DOT(raw[0], rows, act) }
++#define SUM(scale, least) acc[0] += convert_float4(raw[0])*(scale*read_imagef(da, pd + k*8).x) least(x);
++#define LEAST(c) + mn*read_imagef(sa, ps).c
++#else
++#define LANE (TQ*4)
++#define WORD(rows, j) \
++    _Pragma("unroll") \
++    for (int u = 0; u < TQ; ++u) { \
++        const uint4 act = read_imageui(qa, pa + k*64 + (j)*8 + u); \
++        DOT(raw[u*4 + 0], rows, act.x) \
++        DOT(raw[u*4 + 1], rows, act.y) \
++        DOT(raw[u*4 + 2], rows, act.z) \
++        DOT(raw[u*4 + 3], rows, act.w) \
++    }
++#define SUM(scale, least) \
++    _Pragma("unroll") \
++    for (int u = 0; u < TQ; ++u) { \
++        const float4 d = read_imagef(da, pd + k*8 + u); \
++        const float4 s = read_imagef(sa, ps + u); \
++        acc[u*4 + 0] += convert_float4(raw[u*4 + 0])*(scale*d.x) least(x); \
++        acc[u*4 + 1] += convert_float4(raw[u*4 + 1])*(scale*d.y) least(y); \
++        acc[u*4 + 2] += convert_float4(raw[u*4 + 2])*(scale*d.z) least(z); \
++        acc[u*4 + 3] += convert_float4(raw[u*4 + 3])*(scale*d.w) least(w); \
++    }
++#define LEAST(c) + mn*s.c
++#endif
++#define NONE(c)
++#define CLEAR _Pragma("unroll") for (int t = 0; t < LANE; ++t) { raw[t] = 0; }
++
++kernel void kernel_gemm_tiles(
++        __read_only image1d_buffer_t w, int off_w,      // weights, and where the matrix begins, in texels
++        __read_only image1d_buffer_t qa, __read_only image1d_buffer_t da, __read_only image1d_buffer_t sa,
++#if MOE
++        global const uint * slots, global const ushort * expert, global const int * total,
++#endif
++        global float * dst, ulong off_dst,
++        int KB, int M, int N                            // inputs/32, rows, tokens
++#if KIND == 2
++        , int area                                      // see kernel_tiles_quant
++#endif
++) {
++#if KIND == 2
++    float4 step = 0.0f;                                 // for 256 inputs, of scales and of minimums
++    float4 low  = 0.0f;
++#endif
++#if TQ == 0
++    local float4 shares[64];
++    const int lane    = get_local_id(0);
++    const int in_tile = lane%8;
++    const int strip   = get_group_id(0);
++    const int row     = strip*32 + in_tile*4;
++#if MOE
++    const int tile = get_global_id(2);
++    if (tile >= total[0]) {
++        return;
++    }
++    const int first = expert[tile]*((M + 31)/32);
++#else
++    const int tile  = 0;
++    const int first = 0;
++#endif
++    const int at = off_w + (first + strip)*KB*TILE;
++    const int pa = tile*KB*64;
++    const int pd = tile*KB*8;
++    float4 acc[LANE];
++    acc[0] = 0.0f;
++    #pragma unroll 1
++    for (int k = lane/8; k < KB; k += 8) {
++        const int b = at + k*TILE + in_tile;
++        int4 raw[LANE];
++        CLEAR
++#else
++    const int row = get_global_id(0)*4;
++#if MOE
++    const int tile = get_global_id(2);
++    const int tok  = get_global_id(1)*LANE;             // within its tile
++    if (tile >= total[0]) {
++        return;
++    }
++    uint4 slot[TQ];
++    #pragma unroll
++    for (int u = 0; u < TQ; ++u) {
++        slot[u] = vload4(0, slots + tile*TOKENS + tok + u*4);
++    }
++    if (slot[0].x == EMPTY || row >= M) {               // they stand at the front
++        return;
++    }
++    const int first = expert[tile]*((M + 31)/32);
++#else
++    const int tile = get_global_id(1)*LANE/TOKENS;
++    const int tok  = get_global_id(1)*LANE%TOKENS;
++    if (row >= M || tile*TOKENS + tok >= N) {
++        return;
++    }
++    const int first = 0;
++#endif
++    const int at = off_w + (first + row/32)*KB*TILE + row%32/4;
++    const int pa = tile*KB*64 + tok/4;
++    const int pd = tile*KB*8  + tok/4;
++    const int in_tile = row%32/4;
++
++    float4 acc[LANE];
++    #pragma unroll
++    for (int t = 0; t < LANE; ++t) {
++        acc[t] = 0.0f;
++    }
++
++    #pragma unroll 1
++    for (int k = 0; k < KB; ++k) {
++        const int b = at + k*TILE;
++        int4 raw[LANE];
++        CLEAR
++#endif
++#if KIND != 2
++        const int ps = pd + k*8;                        // the tokens' sums
++#endif
++#if KIND == 8
++        #pragma unroll
++        for (int j = 0; j < 8; ++j) {
++            const uint4 x = W(b + j*8);
++            WORD(x, j)
++        }
++        const uint4  z  = W(b - in_tile + 64 + in_tile/2);
++        const float4 sw = convert_float4(as_half4(in_tile & 1 ? z.hi : z.lo));
++        SUM(sw, NONE)
++#elif KIND == 4 || KIND == 40 || KIND == 41 || KIND == 5
++#if KIND == 41                                          // the tile's place in its pair
++        const int numbers = b - k%2*4;
++        const int scales  = b - in_tile + 64 - k%2*32 + in_tile/2;
++#else
++        const int numbers = b;
++        const int scales  = b - in_tile + 32 + in_tile/2;
++#endif
++#if KIND == 5
++        const uint4 h = W(b + 40);
++#endif
++        #pragma unroll
++        for (int p = 0; p < 4; ++p) {
++            const uint4 y = W(numbers + p*8);
++            uint4 x0 = y & LOW;
++            uint4 x1 = (y >> 4) & LOW;
++#if KIND == 5
++            x0 |= ((h >> (2*p)) & 0x01010101u) << 4;
++            x1 |= ((h >> (2*p + 1)) & 0x01010101u) << 4;
++#endif
++            WORD(x0, 2*p)
++            WORD(x1, 2*p + 1)
++        }
++#if KIND == 40 || KIND == 41
++        // select(), not ?: - with that, or with the minimum taken together with the sum, the product takes 1.4 times as long
++        const half8  z  = as_half8(W(scales));
++        const float4 sw = convert_float4(select(z.lo, z.hi, (short4) (in_tile & 1 ? -1 : 0)));
++        const float4 mn = sw*-8.0f;
++#else
++        const half8  z  = as_half8(W(b + 32));
++        const float4 sw = convert_float4(z.even);
++        const float4 mn = convert_float4(z.odd);
++#endif
++        SUM(sw, LEAST)
++#elif KIND == 2 || KIND == 3
++#if KIND == 2
++        if (TQ == 0 || k%8 == 0) {
++            const int   first = b - in_tile - k%8*TILE + 20 + in_tile/2*TILE;
++            const uint4 z0    = W(first);
++            const uint4 z1    = W(first + 4*TILE);
++            step = convert_float4(as_half4(in_tile & 1 ? z0.hi : z0.lo));
++            low  = convert_float4(as_half4(in_tile & 1 ? z1.hi : z1.lo));
++        }
++#else
++        const uint4 h = W(b + 16);
++#endif
++        #pragma unroll
++        for (int e = 0; e < 2; ++e) {               // 16 inputs with a scale of their own
++            const uint4 y = W(b + e*8);
++            CLEAR
++            #pragma unroll
++            for (int g = 0; g < 4; ++g) {
++                uint4 x = (y >> (2*g)) & 0x03030303u;
++#if KIND == 3
++                const uint4 n = (h >> (e*4 + g)) & 0x01010101u;
++                x |= (n << 8) - (n << 2);           // -4 in these bytes
++#endif
++                WORD(x, e*4 + g)
++            }
++#if KIND == 3
++            const uint4  z  = W(b - in_tile + 24 + e*4 + in_tile/2);
++            const float4 sw = convert_float4(as_half4(in_tile & 1 ? z.hi : z.lo));
++            SUM(sw, NONE)
++#else
++            const int    ps = pd + k*8 + (e + 1)*area;
++            const uint4  z  = W(b - in_tile + 16 + e*2 + in_tile/4);
++            const uchar4 c  = as_uchar4(in_tile%4 == 0 ? z.x : in_tile%4 == 1 ? z.y : in_tile%4 == 2 ? z.z : z.w);
++            const float4 sw = step*convert_float4(c & (uchar4)(15));
++            const float4 mn = low*convert_float4(c >> (uchar4)(4));
++            SUM(sw, LEAST)
++#endif
++        }
++#else
++        #pragma unroll
++        for (int e = 0; e < 2; ++e) {               // 16 inputs with a scale of their own
++            const uint4 h = W(b + 32 + e*8);
++            CLEAR
++            #pragma unroll
++            for (int p = 0; p < 2; ++p) {
++                const uint4 y = W(b + (e*2 + p)*8);
++                // v - 32 as a signed byte: bit 5 goes, and where it was not set the upper three bits are set
++                const uint4 u0 = h >> (4*p);
++                const uint4 u1 = h >> (4*p + 2);
++                const uint4 n0 = ~u0 & 0x02020202u;
++                const uint4 n1 = ~u1 & 0x02020202u;
++                const uint4 x0 = (y & LOW)        | ((u0 & 0x01010101u) << 4) | (n0 << 4) | (n0 << 5) | (n0 << 6);
++                const uint4 x1 = ((y >> 4) & LOW) | ((u1 & 0x01010101u) << 4) | (n1 << 4) | (n1 << 5) | (n1 << 6);
++                WORD(x0, e*4 + 2*p)
++                WORD(x1, e*4 + 2*p + 1)
++            }
++            const uint4  z  = W(b - in_tile + 48 + e*4 + in_tile/2);
++            const float4 sw = convert_float4(as_half4(in_tile & 1 ? z.hi : z.lo));
++            SUM(sw, NONE)
++        }
++#endif
++    }
++
++#if TQ == 0
++    shares[lane] = acc[0];
++    barrier(CLK_LOCAL_MEM_FENCE);
++#if MOE
++    const uint to = slots[tile*TOKENS];
++#else
++    const uint to = 0;
++#endif
++    if (lane >= 8 || row >= M || to == EMPTY) {
++        return;
++    }
++    float4 sum = 0.0f;
++    #pragma unroll
++    for (int s = 0; s < 8; ++s) {
++        sum += shares[s*8 + lane];
++    }
++    vstore4(sum, 0, (global float *)((global char *) dst + off_dst) + (size_t) to*M + row);
++}
++#else
++    dst = (global float *)((global char *) dst + off_dst) + row;
++    #pragma unroll
++    for (int t = 0; t < LANE; ++t) {
++#if MOE
++        const uint4 sl = slot[t/4];
++        const uint  to = t%4 == 0 ? sl.x : t%4 == 1 ? sl.y : t%4 == 2 ? sl.z : sl.w;
++        if (to != EMPTY) {
++#else
++        const uint to = tile*TOKENS + tok + t;
++        if (to < N) {
++#endif
++            vstore4(acc[t], 0, dst + (size_t) to*M);
++        }
++    }
++}
++#endif
+diff --git a/ggml/src/ggml-opencl/kernels/lightning_indexer_tile.cl b/ggml/src/ggml-opencl/kernels/lightning_indexer_tile.cl
+new file mode 100644
+index 0000000..ebf0b5e
+--- /dev/null
++++ b/ggml/src/ggml-opencl/kernels/lightning_indexer_tile.cl
+@@ -0,0 +1,107 @@
++// Lightning indexer for few query heads: scores 256 keys against RT tokens per workgroup, so a key is loaded once for all of them.
++// Neighbouring workgroups take the same keys, which then come from the cache.
++//
++// The host sets DK (head size, a multiple of 16), NH (query heads), RT (tokens per workgroup, RT*NH a multiple of 4, at most 32) and K_F16.
++
++#pragma OPENCL EXTENSION cl_khr_fp16 : enable
++#pragma OPENCL EXTENSION cl_khr_subgroups : enable
++#pragma OPENCL EXTENSION cl_khr_subgroup_shuffle : enable
++
++#define SG   64
++#define ROWS (RT*NH)
++
++#if K_F16
++#define LOAD_K(p) vload16(0, (global const half *)(p))
++#else
++#define LOAD_K(p) convert_half16(vload16(0, (global const float *)(p)))
++#endif
++
++__attribute__((reqd_work_group_size(SG, 1, 1)))
++kernel void kernel_lightning_indexer_tile(
++        global const char * q,    ulong off_q, ulong q_nb1, ulong q_nb2, ulong q_nb3,
++        global const char * k,    ulong off_k, ulong k_nb2, ulong k_nb3,
++        global const char * w,    ulong off_w, ulong w_nb1, ulong w_nb3,
++        global const char * mask, ulong off_m, ulong m_nb1, ulong m_nb3,
++        global float * dst, ulong off_d,
++        int n_tokens, int n_keys, int n_masks
++) {
++    const int id     = get_local_id(0);
++    const int token0 = get_group_id(0)*RT;
++    const int key    = get_group_id(1)*SG*4 + id*4;     // a lane has 4 keys
++    const int stream = get_group_id(2);
++
++    q    += off_q + stream*q_nb3;
++    k    += off_k + stream*k_nb3;
++    w    += off_w + stream*w_nb3;
++    mask += off_m + (stream % n_masks)*m_nb3;
++    dst   = (global float *)((global char *) dst + off_d) + (ulong) stream*n_tokens*n_keys;
++
++    float4 acc[ROWS];
++    #pragma unroll
++    for (int r = 0; r < ROWS; ++r) {
++        acc[r] = 0.0f;
++    }
++
++    // 16 channels of ROWS rows lie in the lanes, 4 to a lane at 16 rows, 8 at 32
++    #define PER (ROWS*16/SG > 4 ? 8 : 4)
++    #define LANES (ROWS*16/PER)
++    const int row  = min(id/(16/PER), ROWS - 1);
++    const int part = id%(16/PER)*PER;
++    const int tq   = min(token0 + row/NH, n_tokens - 1);
++    global const float * q_row = (global const float *)(q + tq*q_nb2 + (row%NH)*q_nb1);
++
++    #pragma unroll 1
++    for (int c = 0; c < DK; c += 16) {
++        half16 x[4];
++        #pragma unroll
++        for (int j = 0; j < 4; ++j) {
++            x[j] = key + j < n_keys ? LOAD_K(k + (ulong) (key + j)*k_nb2 + c*(K_F16 ? 2 : 4)) : (half16)(0.0h);
++        }
++#if ROWS*16/SG > 4
++        const half8 qh = convert_half8(vload8(0, q_row + c + part));
++#else
++        const half4 qh = convert_half4(vload4(0, q_row + c + part));
++#endif
++        #pragma unroll
++        for (int r = 0; r < ROWS; ++r) {
++            half4 sum = 0.0h;
++            #define DOT4(a, i0, i1, i2, i3) \
++                sum = mad((half4)(x[0].s##i0, x[1].s##i0, x[2].s##i0, x[3].s##i0), a.x, sum); \
++                sum = mad((half4)(x[0].s##i1, x[1].s##i1, x[2].s##i1, x[3].s##i1), a.y, sum); \
++                sum = mad((half4)(x[0].s##i2, x[1].s##i2, x[2].s##i2, x[3].s##i2), a.z, sum); \
++                sum = mad((half4)(x[0].s##i3, x[1].s##i3, x[2].s##i3, x[3].s##i3), a.w, sum);
++            #define TAKE(v, lane) (half4)(sub_group_shuffle(v.x, lane), sub_group_shuffle(v.y, lane), sub_group_shuffle(v.z, lane), sub_group_shuffle(v.w, lane))
++#if ROWS*16/SG > 4
++            const half4 a0 = TAKE(qh.lo, r*2),     a1 = TAKE(qh.hi, r*2);
++            const half4 a2 = TAKE(qh.lo, r*2 + 1), a3 = TAKE(qh.hi, r*2 + 1);
++#else
++            const half4 a0 = TAKE(qh, r*4),     a1 = TAKE(qh, r*4 + 1);
++            const half4 a2 = TAKE(qh, r*4 + 2), a3 = TAKE(qh, r*4 + 3);
++#endif
++            DOT4(a0, 0, 1, 2, 3) DOT4(a1, 4, 5, 6, 7) DOT4(a2, 8, 9, a, b) DOT4(a3, c, d, e, f)
++            acc[r] += convert_float4(sum);
++        }
++    }
++
++    #pragma unroll
++    for (int t = 0; t < RT; ++t) {
++        const int token = token0 + t;
++        if (token < n_tokens && key < n_keys) {
++            float4 score = 0.0f;
++            #pragma unroll
++            for (int h = 0; h < NH; ++h) {
++                score = mad(fmax(acc[t*NH + h], 0.0f), ((global const float *)(w + token*w_nb1))[h], score);
++            }
++            global const half * m = (global const half *)(mask + token*m_nb1) + key;
++            global float      * d = dst + (ulong) token*n_keys + key;
++            if (key + 4 <= n_keys) {
++                vstore4(score + vload_half4(0, m), 0, d);
++            } else {
++                const float s[4] = {score.x, score.y, score.z, score.w};
++                for (int j = 0; key + j < n_keys; ++j) {
++                    d[j] = s[j] + vload_half(j, m);
++                }
++            }
++        }
++    }
++}
+diff --git a/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp b/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp
+index b290c28..b4b8340 100644
+--- a/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp
++++ b/ggml/src/ggml-opencl/ops/flash_attn_gmem.cpp
+@@ -6,7 +6,8 @@
+ #ifdef GGML_OPENCL_USE_ADRENO_KERNELS
+ 
+ // Flash attention with all intermediate state in on-chip global memory (cl_qcom_onchip_global_memory).
+-// One kernel takes the large batches of F16 KV, another one the small batches and decode. ggml_cl_flash_attn runs the other paths for all that they decline.
++// One kernel takes the large batches of F16 KV and all batches of Q8_0 KV, another one the small batches of F16 KV and decode.
++// ggml_cl_flash_attn runs the other paths for all that they decline.
+ 
+ // Rows (query x head in the KV group), subgroups and keys per tile of a workgroup, see flash_attn_gmem.cl
+ static constexpr int FA_GMEM_ROWS = 256;
+@@ -34,6 +35,11 @@ static size_t ggml_cl_fa_gmem_slot_words(int dk, int dv) {
+     return kb*(64*35 + FA_GMEM_ROWS*9) + vb*(8*72 + FA_GMEM_ROWS*8) + FA_GMEM_ROWS*(64 + 16 + 3) + FA_GMEM_NSG*64 + 64;
+ }
+ 
++// K and V as blocks of a scale and 32 values, not split into two buffers
++static bool ggml_cl_fa_gmem_is_q8(const ggml_tensor * k, const ggml_tensor * v) {
++    return k->type == GGML_TYPE_Q8_0 && v->type == GGML_TYPE_Q8_0 && !ggml_cl_is_q8_0_soa(k) && !ggml_cl_is_q8_0_soa(v);
++}
++
+ // What does not change between the calls of a layer: device, types, head sizes and parameters.
+ static bool ggml_cl_fa_gmem_supports(const ggml_backend_opencl_context * backend_ctx, const ggml_tensor * dst) {
+     // off by default, GGML_OPENCL_FA_GMEM=1 turns it on
+@@ -58,7 +64,8 @@ static bool ggml_cl_fa_gmem_supports(const ggml_backend_opencl_context * backend
+     const ggml_tensor * v    = dst->src[2];
+     const ggml_tensor * mask = dst->src[3];
+ 
+-    if (q->type != GGML_TYPE_F32 || k->type != GGML_TYPE_F16 || v->type != GGML_TYPE_F16 || dst->type != GGML_TYPE_F32) {
++    const bool f16 = k->type == GGML_TYPE_F16 && v->type == GGML_TYPE_F16;
++    if (q->type != GGML_TYPE_F32 || (!f16 && !ggml_cl_fa_gmem_is_q8(k, v)) || dst->type != GGML_TYPE_F32) {
+         return false;
+     }
+     // each stream of Q has its own stream of K and V, and of the mask unless there is one mask for all
+@@ -73,13 +80,19 @@ static bool ggml_cl_fa_gmem_supports(const ggml_backend_opencl_context * backend
+     return max_bias == 0.0f && softcap == 0.0f;
+ }
+ 
+-// The kernels read Q as float4 or smaller, and K and V as half4 texels.
++// The kernels read Q as float4 or smaller, and K and V as half4 texels or as blocks at even addresses.
+ static bool ggml_cl_fa_gmem_layout_ok(const ggml_tensor * q, const ggml_tensor * k, const ggml_tensor * v, const ggml_tensor * mask) {
+     const auto * extra_q = (const ggml_tensor_extra_cl *) q->extra;
+     if (q->nb[0] != sizeof(float) || (extra_q->offset + q->view_offs) % 16 != 0 || q->nb[1] % 16 != 0 || q->nb[2] % 16 != 0 || q->nb[3] % 16 != 0) {
+         return false;
+     }
+     for (const ggml_tensor * t : { k, v }) {
++        if (t->type == GGML_TYPE_Q8_0) {
++            if (t->nb[1] % 2 != 0 || t->nb[2] % 2 != 0) {
++                return false;
++            }
++            continue;
++        }
+         if (t->nb[0] != sizeof(ggml_fp16_t) || t->nb[1] % 8 != 0 || t->nb[2] % 8 != 0) {
+             return false;
+         }
+@@ -116,10 +129,11 @@ static cl_kernel ggml_cl_fa_gmem_build(ggml_backend_opencl_context * backend_ctx
+     return kernel;
+ }
+ 
+-static cl_kernel ggml_cl_fa_gmem_get_kernel(ggml_backend_opencl_context * backend_ctx, int dk, int dv, int gqa) {
+-    const std::tuple<int, int, int> key = {dk, dv, gqa};
+-    const auto it = backend_ctx->fa.gmem_kernels.find(key);
+-    if (it != backend_ctx->fa.gmem_kernels.end()) {
++static cl_kernel ggml_cl_fa_gmem_get_kernel(ggml_backend_opencl_context * backend_ctx, int dk, int dv, int gqa, bool picks, bool q8) {
++    const std::tuple<int, int, int, bool, bool> key = {dk, dv, gqa, picks, q8};
++    auto & kernels = backend_ctx->fa.gmem_kernels;
++    const auto it = kernels.find(key);
++    if (it != kernels.end()) {
+         return it->second;
+     }
+ #ifdef GGML_OPENCL_EMBED_KERNELS
+@@ -132,8 +146,25 @@ static cl_kernel ggml_cl_fa_gmem_get_kernel(ggml_backend_opencl_context * backen
+     const std::string defines =
+         " -DDK=" + std::to_string(dk) + " -DDV=" + std::to_string(dv) + " -DGQA=" + std::to_string(gqa) +
+         " -DROWS=" + std::to_string(FA_GMEM_ROWS) + " -DNSG=" + std::to_string(FA_GMEM_NSG) +
+-        " -DSLOT=" + std::to_string(ggml_cl_fa_gmem_slot_words(dk, dv));
+-    return backend_ctx->fa.gmem_kernels[key] = ggml_cl_fa_gmem_build(backend_ctx, kernel_src, "kernel_flash_attn_gmem", defines, FA_GMEM_NSG*64);
++        " -DSLOT=" + std::to_string(ggml_cl_fa_gmem_slot_words(dk, dv)) + (picks ? " -DPICKS" : "") + (q8 ? " -DKV8" : "");
++    return kernels[key] = ggml_cl_fa_gmem_build(backend_ctx, kernel_src, "kernel_flash_attn_gmem", defines, FA_GMEM_NSG*64);
++}
++
++static bool ggml_cl_fa_picks_ensure_kernels(ggml_backend_opencl_context * backend_ctx) {
++    auto & fa = backend_ctx->fa;
++    if (!fa.picks_attempted) {
++        fa.picks_attempted = true;
++#ifdef GGML_OPENCL_EMBED_KERNELS
++        const std::string kernel_src {
++            #include "flash_attn_picks.cl.h"
++        };
++#else
++        const std::string kernel_src = read_file("flash_attn_picks.cl");
++#endif
++        fa.kernel_flash_attn_picks_scan = ggml_cl_fa_gmem_build(backend_ctx, kernel_src, "kernel_flash_attn_picks_scan", "", 64);
++        fa.kernel_flash_attn_picks_join = ggml_cl_fa_gmem_build(backend_ctx, kernel_src, "kernel_flash_attn_picks_join", "", 64);
++    }
++    return fa.kernel_flash_attn_picks_scan != nullptr && fa.kernel_flash_attn_picks_join != nullptr;
+ }
+ 
+ static cl_kernel ggml_cl_fa_gmem_get_decode_kernel(ggml_backend_opencl_context * backend_ctx, int dk, int dv, int rows) {
+@@ -173,13 +204,14 @@ static bool ggml_cl_fa_gmem_alloc_scratch(ggml_backend_opencl_context * backend_
+     return true;
+ }
+ 
+-// half4 texels over stream s of the K or V tensor
++// half4 texels over stream s of the K or V tensor. Of Q8_0 only the buffer.
+ static bool ggml_cl_fa_gmem_create_image(ggml_backend_opencl_context * backend_ctx, const ggml_tensor * t, int64_t s, cl_mem & sub, cl_mem & img) {
+     const auto * extra = (const ggml_tensor_extra_cl *) t->extra;
+-    const size_t size = t->ne[0]*t->nb[0] + (t->ne[1] - 1)*t->nb[1] + (t->ne[2] - 1)*t->nb[2];
++    const size_t size = ggml_row_size(t->type, t->ne[0]) + (t->ne[1] - 1)*t->nb[1] + (t->ne[2] - 1)*t->nb[2];
+     cl_buffer_region region = { (size_t) (extra->offset + t->view_offs + s*t->nb[3]), size };
+     const size_t width = region.size/8;
+-    if (width > backend_ctx->image_max_buffer_size || width > INT_MAX) {
++    const bool q8 = t->type == GGML_TYPE_Q8_0;
++    if (q8 ? size > INT_MAX : width > backend_ctx->image_max_buffer_size || width > INT_MAX) {
+         return false;
+     }
+     cl_int err;
+@@ -188,6 +220,9 @@ static bool ggml_cl_fa_gmem_create_image(ggml_backend_opencl_context * backend_c
+         sub = nullptr;
+         return false;
+     }
++    if (q8) {
++        return true;
++    }
+     const cl_image_format format = { CL_RGBA, CL_HALF_FLOAT };
+     cl_image_desc desc = {};
+     desc.image_type  = CL_MEM_OBJECT_IMAGE1D_BUFFER;
+@@ -221,10 +256,11 @@ static int ggml_cl_fa_gmem_set_args(ggml_backend_opencl_context * backend_ctx, c
+     const cl_ulong off_d = extra_d->offset + dst->view_offs + s*dst->nb[3];
+     const cl_ulong nb1_m = mask ? mask->nb[1] : 0;
+ 
+-    const int k_nb1 = k->nb[1]/8;
+-    const int k_nb2 = k->nb[2]/8;
+-    const int v_nb1 = v->nb[1]/8;
+-    const int v_nb2 = v->nb[2]/8;
++    const int unit  = k->type == GGML_TYPE_Q8_0 ? 1 : 8;
++    const int k_nb1 = k->nb[1]/unit;
++    const int k_nb2 = k->nb[2]/unit;
++    const int v_nb1 = v->nb[1]/unit;
++    const int v_nb2 = v->nb[2]/unit;
+ 
+     int i = 0;
+     CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra_q->data_device));
+@@ -275,7 +311,65 @@ static int ggml_cl_fa_gmem_n_split(const ggml_backend_opencl_context * backend_c
+     return best;
+ }
+ 
+-static void ggml_cl_fa_gmem_run(ggml_backend_opencl_context * backend_ctx, cl_kernel kernel, cl_mem k_img, cl_mem v_img, int64_t s, int slots, int n_split, ggml_tensor * dst) {
++// Lists the cells that each group of FA_GMEM_ROWS rows sees. Returns the places per group.
++static int ggml_cl_fa_picks_list(ggml_backend_opencl_context * backend_ctx, ggml_tensor * dst) {
++    auto & fa = backend_ctx->fa;
++    const ggml_tensor * q    = dst->src[0];
++    const ggml_tensor * k    = dst->src[1];
++    const ggml_tensor * mask = dst->src[3];
++
++    const int n_q     = q->ne[1];
++    const int n_blk   = k->ne[1]/4;
++    const int cap     = GGML_PAD(n_blk, 64);
++    const int queries = FA_GMEM_ROWS/(q->ne[2]/k->ne[2]);
++    const size_t groups = CEIL_DIV(n_q, queries);
++
++    fa.picks_tmp    .allocate(backend_ctx->context, groups*cap*sizeof(cl_int));
++    fa.picks_tmp_see.allocate(backend_ctx->context, groups*cap*sizeof(cl_uint4));
++    fa.picks_tmp_n  .allocate(backend_ctx->context, groups*(cap/64)*sizeof(cl_int));
++    fa.picks_list   .allocate(backend_ctx->context, groups*cap*sizeof(cl_int));
++    fa.picks_see    .allocate(backend_ctx->context, groups*cap*sizeof(cl_uint4));
++    fa.picks_n      .allocate(backend_ctx->context, groups*sizeof(cl_int));
++
++    const auto * extra_m = (const ggml_tensor_extra_cl *) mask->extra;
++    const cl_ulong off_m = extra_m->offset + mask->view_offs;
++    const cl_ulong nb1_m = mask->nb[1];
++    {
++        cl_kernel kernel = fa.kernel_flash_attn_picks_scan;
++        int i = 0;
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra_m->data_device));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &off_m));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_ulong), &nb1_m));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &fa.picks_tmp.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &fa.picks_tmp_see.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &fa.picks_tmp_n.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &n_q));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &n_blk));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &cap));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &queries));
++        size_t gws[] = { (size_t) cap, groups };
++        size_t lws[] = { 64, 1 };
++        backend_ctx->enqueue_ndrange_kernel(kernel, 2, gws, lws, dst);
++    }
++    {
++        cl_kernel kernel = fa.kernel_flash_attn_picks_join;
++        int i = 0;
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &fa.picks_tmp.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &fa.picks_tmp_see.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &fa.picks_tmp_n.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &fa.picks_list.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &fa.picks_see.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &fa.picks_n.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),    &cap));
++        size_t gws[] = { 64*groups };
++        size_t lws[] = { 64 };
++        backend_ctx->enqueue_ndrange_kernel(kernel, 1, gws, lws, dst);
++    }
++    return cap;
++}
++
++// picks_cap: places per group in the lists of ggml_cl_fa_picks_list, 0 to go through the whole cache
++static void ggml_cl_fa_gmem_run(ggml_backend_opencl_context * backend_ctx, cl_kernel kernel, cl_mem k_img, cl_mem v_img, int64_t s, int slots, int n_split, int picks_cap, ggml_tensor * dst) {
+     const ggml_tensor * q = dst->src[0];
+     const ggml_tensor * k = dst->src[1];
+ 
+@@ -296,6 +390,12 @@ static void ggml_cl_fa_gmem_run(ggml_backend_opencl_context * backend_ctx, cl_ke
+     CL_CHECK(clSetKernelArg(kernel, i++, sizeof(float),    &scale));
+     CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &has_mask));
+     CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &has_sinks));
++    if (picks_cap > 0) {
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &backend_ctx->fa.picks_list.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &backend_ctx->fa.picks_see.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem), &backend_ctx->fa.picks_n.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),    &picks_cap));
++    }
+ 
+     // Each workgroup of a dispatch has its own slot, and the splits of a job run in the same dispatch.
+     // Whole rounds of 16 workgroups keep all shader cores of X2E busy.
+@@ -394,6 +494,26 @@ static bool ggml_cl_fa_gmem_is_pow2_dim(int64_t d) {
+     return d == 64 || d == 128 || d == 256 || d == 512;
+ }
+ 
++// A list of cells pays when the mask hides most of a long cache. The masks of n_kv_max hold only 0 and -inf.
++// GGML_OPENCL_FA_PICKS=0 goes through the whole cache, GGML_OPENCL_FA_PICKS_MIN_KV sets the shortest cache for a list.
++static bool ggml_cl_fa_picks_wanted(const ggml_tensor * dst) {
++    static const bool enabled = [] {
++        const char * e = getenv("GGML_OPENCL_FA_PICKS");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    static const int64_t min_kv = [] {
++        const char * e = getenv("GGML_OPENCL_FA_PICKS_MIN_KV");
++        return e ? (int64_t) atoll(e) : (int64_t) 4096;
++    }();
++    const ggml_tensor * q    = dst->src[0];
++    const ggml_tensor * k    = dst->src[1];
++    const ggml_tensor * mask = dst->src[3];
++    const int64_t gqa      = q->ne[2]/k->ne[2];
++    const int64_t n_kv_max = ggml_get_op_params_i32(dst, 4);
++    return enabled && mask != nullptr && ggml_get_op_params_f32(dst, 1) == 0.0f && n_kv_max > 0 && n_kv_max < k->ne[1] && k->ne[1] >= min_kv && k->ne[1] % 4 == 0 && q->ne[3] == 1 &&
++           FA_GMEM_ROWS % gqa == 0 && FA_GMEM_ROWS/gqa <= 32;
++}
++
+ bool ggml_cl_flash_attn_gmem(ggml_backend_t backend, const ggml_tensor * q, const ggml_tensor * k, ggml_tensor * dst) {
+     auto * backend_ctx = (ggml_backend_opencl_context *) backend->context;
+ 
+@@ -408,11 +528,15 @@ bool ggml_cl_flash_attn_gmem(ggml_backend_t backend, const ggml_tensor * q, cons
+     const int64_t dv  = v->ne[0];
+     const int64_t gqa = q->ne[2]/k->ne[2];
+     const int64_t rows_kv = q->ne[1]*gqa;
++    const bool q8 = k->type == GGML_TYPE_Q8_0;
+ 
+     // Build all kernels before the size checks, so that the small warmup batch builds them.
+-    cl_kernel prefill = dk <= 512 && dk % 4 == 0 && dv % 8 == 0 ? ggml_cl_fa_gmem_get_kernel(backend_ctx, dk, dv, gqa) : nullptr;
++    const int unit = q8 ? 32 : 4;
++    cl_kernel prefill = dk <= 512 && dk % unit == 0 && dv % MAX(unit, 8) == 0 ? ggml_cl_fa_gmem_get_kernel(backend_ctx, dk, dv, gqa, false, q8) : nullptr;
++    bool use_picks = prefill != nullptr && ggml_get_op_params_i32(dst, 4) > 0 && ggml_cl_fa_picks_ensure_kernels(backend_ctx) &&
++                     ggml_cl_fa_gmem_get_kernel(backend_ctx, dk, dv, gqa, true, q8) != nullptr;
+     cl_kernel decode  = nullptr;
+-    if (ggml_cl_fa_gmem_is_pow2_dim(dk) && ggml_cl_fa_gmem_is_pow2_dim(dv)) {
++    if (!q8 && ggml_cl_fa_gmem_is_pow2_dim(dk) && ggml_cl_fa_gmem_is_pow2_dim(dv)) {
+         cl_kernel rows2 = ggml_cl_fa_gmem_get_decode_kernel(backend_ctx, dk, dv, 2);
+         cl_kernel rows4 = ggml_cl_fa_gmem_get_decode_kernel(backend_ctx, dk, dv, 4);
+         decode = q->ne[1] == 1 ? rows2 : rows4;
+@@ -430,18 +554,25 @@ bool ggml_cl_flash_attn_gmem(ggml_backend_t backend, const ggml_tensor * q, cons
+     int n_split = 1;
+     const bool use_decode = decode != nullptr && rows_kv <= decode_rows && ggml_cl_fa_gmem_plan_decode(backend_ctx, q, k, v, plan);
+     if (!use_decode) {
+-        if (prefill == nullptr || (few_heads && q->ne[1]*q->ne[2] < FA_GMEM_MIN_ROWS) || rows_kv <= decode_rows || k->ne[1] % 32 != 0) {
++        if (prefill == nullptr || k->ne[1] % 32 != 0) {
++            return false;
++        }
++        // the other paths are faster here, except with Q8_0, which they convert first
++        if (!q8 && ((few_heads && q->ne[1]*q->ne[2] < FA_GMEM_MIN_ROWS) || rows_kv <= decode_rows)) {
+             return false;
+         }
+         // the decomposed path is faster here
+-        if (backend_ctx->adreno_gen == ADRENO_GPU_GEN::A8X && dk > 256 && k->ne[1] > 1024) {
++        if (!q8 && backend_ctx->adreno_gen == ADRENO_GPU_GEN::A8X && dk > 256 && k->ne[1] > 1024) {
+             return false;
+         }
+         slots = backend_ctx->gmem_size/(ggml_cl_fa_gmem_slot_words(dk, dv)*sizeof(cl_uint));
+         if (slots == 0) {
+             return false;
+         }
+-        n_split = ggml_cl_fa_gmem_n_split(backend_ctx, ggml_cl_fa_gmem_jobs(q, k), k->ne[1], slots);
++        use_picks = use_picks && ggml_cl_fa_picks_wanted(dst);
++        // 32 neighbouring queries see about 5 to 6 times as many cells as one of them [measured with Qwen4 at 32K and 120K]
++        const int64_t n_key = use_picks ? MIN(k->ne[1], 6*(int64_t) ggml_get_op_params_i32(dst, 4)) : k->ne[1];
++        n_split = ggml_cl_fa_gmem_n_split(backend_ctx, ggml_cl_fa_gmem_jobs(q, k), n_key, slots);
+     }
+     if (!ggml_cl_fa_gmem_alloc_scratch(backend_ctx) || ((use_decode || n_split > 1) && !ggml_cl_fa_gmem_alloc_counters(backend_ctx))) {
+         return false;
+@@ -454,12 +585,18 @@ bool ggml_cl_flash_attn_gmem(ggml_backend_t backend, const ggml_tensor * q, cons
+         ok = ggml_cl_fa_gmem_create_image(backend_ctx, k, s, mems[4*s + 1], mems[4*s + 0]) &&
+              ggml_cl_fa_gmem_create_image(backend_ctx, v, s, mems[4*s + 3], mems[4*s + 2]);
+     }
++    int picks_cap = 0;
++    if (ok && !use_decode && use_picks) {
++        prefill   = ggml_cl_fa_gmem_get_kernel(backend_ctx, dk, dv, gqa, true, q8);
++        picks_cap = ggml_cl_fa_picks_list(backend_ctx, dst);
++    }
++    const int which = q8 ? 1 : 0;
+     // one stream after the other, as each dispatch uses all of the scratch and the counters
+     for (int64_t s = 0; ok && s < q->ne[3]; ++s) {
+         if (use_decode) {
+             ggml_cl_fa_gmem_run_decode(backend_ctx, decode, mems[4*s + 0], mems[4*s + 2], s, plan, dst);
+         } else {
+-            ggml_cl_fa_gmem_run(backend_ctx, prefill, mems[4*s + 0], mems[4*s + 2], s, slots, n_split, dst);
++            ggml_cl_fa_gmem_run(backend_ctx, prefill, mems[4*s + 0 + which], mems[4*s + 2 + which], s, slots, n_split, picks_cap, dst);
+         }
+     }
+     for (cl_mem mem : mems) {
+diff --git a/ggml/src/ggml-opencl/ops/lightning_indexer.cpp b/ggml/src/ggml-opencl/ops/lightning_indexer.cpp
+index b103e4d..ef5b8e2 100644
+--- a/ggml/src/ggml-opencl/ops/lightning_indexer.cpp
++++ b/ggml/src/ggml-opencl/ops/lightning_indexer.cpp
+@@ -16,6 +16,42 @@ void ggml_cl_load_kernels_lightning_indexer(ggml_backend_opencl_context * backen
+     GGML_LOG_CONT(".");
+ }
+ 
++// The kernel that scores several tokens per workgroup, see lightning_indexer_tile.cl. nullptr when it does not build.
++static cl_kernel ggml_cl_lightning_indexer_get_tile_kernel(ggml_backend_opencl_context * backend_ctx, int head_size, int n_heads, int tokens, bool k_f16) {
++    const std::tuple<int, int, int, int> key = {head_size, n_heads, tokens, k_f16};
++    const auto it = backend_ctx->lightning_indexer_tile.find(key);
++    if (it != backend_ctx->lightning_indexer_tile.end()) {
++        return it->second;
++    }
++#ifdef GGML_OPENCL_EMBED_KERNELS
++    const std::string kernel_src {
++        #include "lightning_indexer_tile.cl.h"
++    };
++#else
++    const std::string kernel_src = read_file("lightning_indexer_tile.cl");
++#endif
++    // no -cl-finite-math-only, the mask has infinities
++    std::string opts = "-cl-std=CL3.0 -cl-mad-enable -cl-unsafe-math-optimizations -DDK=" + std::to_string(head_size) + " -DNH=" + std::to_string(n_heads) +
++        " -DRT=" + std::to_string(tokens) + " -DK_F16=" + (k_f16 ? "1" : "0");
++    if (backend_ctx->adreno_use_large_buffer) {
++        opts += " -qcom-enable-large-buffer";
++    }
++    cl_kernel kernel = nullptr;
++    cl_program prog = build_program_from_source_ex(backend_ctx->context, backend_ctx->device, kernel_src.c_str(), opts, /*fatal=*/false, "kernel_lightning_indexer_tile");
++    if (prog != nullptr) {
++        cl_int err;
++        CL_CHECK((kernel = clCreateKernel(prog, "kernel_lightning_indexer_tile", &err), err));
++        CL_CHECK(clReleaseProgram(prog));
++        const size_t lws = 64;
++        size_t sg_size = 0;
++        if (clGetKernelSubGroupInfo(kernel, backend_ctx->device, CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE, sizeof(lws), &lws, sizeof(sg_size), &sg_size, nullptr) != CL_SUCCESS || sg_size != 64) {
++            CL_CHECK(clReleaseKernel(kernel));
++            kernel = nullptr;
++        }
++    }
++    return backend_ctx->lightning_indexer_tile[key] = kernel;
++}
++
+ void ggml_cl_lightning_indexer(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+     ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
+     cl_kernel kernel = backend_ctx->lightning_indexer.kernel_lightning_indexer;
+@@ -53,6 +89,46 @@ void ggml_cl_lightning_indexer(ggml_backend_t backend, const ggml_tensor * src0,
+     const cl_ulong nbm1 = src3->nb[1];
+     const cl_ulong nbm3 = src3->nb[3];
+ 
++    // GGML_OPENCL_INDEXER_TILE=0 goes back to one token per workgroup
++    static const bool use_tile = [] {
++        const char * e = getenv("GGML_OPENCL_INDEXER_TILE");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    if (use_tile && head_size % 16 == 0 && (n_heads == 1 || n_heads == 2 || n_heads == 4) && src0->type == GGML_TYPE_F32 && src2->type == GGML_TYPE_F32 && src3->type == GGML_TYPE_F16 &&
++        backend_ctx->fp16_support && backend_ctx->has_khr_subgroup_shuffle && backend_ctx->adreno_gen == ADRENO_GPU_GEN::X2E) {
++        const int tokens = n_tokens > 4 ? 8 : 4/n_heads;
++        cl_kernel tile = ggml_cl_lightning_indexer_get_tile_kernel(backend_ctx, head_size, n_heads, tokens, type_k == 1);
++        if (tile != nullptr) {
++            int i = 0;
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_mem),   &extra0->data_device));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &offset0));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbq1));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbq2));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbq3));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_mem),   &extra1->data_device));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &offset1));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbk2));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbk3));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_mem),   &extra2->data_device));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &offset2));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbw1));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbw3));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_mem),   &extra3->data_device));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &offset3));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbm1));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &nbm3));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_mem),   &extrad->data_device));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(cl_ulong), &offsetd));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(int),      &n_tokens));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(int),      &n_keys));
++            CL_CHECK(clSetKernelArg(tile, i++, sizeof(int),      &n_masks));
++            size_t gws[] = { (size_t) CEIL_DIV(n_tokens, tokens)*64, (size_t) CEIL_DIV(n_keys, 256), (size_t) src0->ne[3] };
++            size_t lws[] = { 64, 1, 1 };
++            backend_ctx->enqueue_ndrange_kernel(tile, 3, gws, lws, dst);
++            return;
++        }
++    }
++
+     CL_CHECK(clSetKernelArg(kernel,  0, sizeof(cl_mem),   &extra0->data_device));
+     CL_CHECK(clSetKernelArg(kernel,  1, sizeof(cl_ulong), &offset0));
+     CL_CHECK(clSetKernelArg(kernel,  2, sizeof(cl_mem),   &extra1->data_device));
+diff --git a/ggml/src/ggml-opencl/ops/mul_mat.cpp b/ggml/src/ggml-opencl/ops/mul_mat.cpp
+index 01ef704..1dc3551 100644
+--- a/ggml/src/ggml-opencl/ops/mul_mat.cpp
++++ b/ggml/src/ggml-opencl/ops/mul_mat.cpp
+@@ -3187,6 +3187,117 @@ static bool ggml_cl_mm_q5_1_f32(ggml_backend_t backend, const ggml_tensor * src0
+     return true;
+ }
+ 
++// The kernel for Q8_0 weights in plain row order with 8-bit activations. nullptr when it does not build.
++static constexpr int MM_Q8_0_ROWS_PARTS = 8;
++
++static cl_kernel ggml_cl_mm_q8_0_rows_get_kernel(ggml_backend_opencl_context * backend_ctx, const char * name, int rows) {
++    const std::string key = name + std::to_string(rows);
++    const auto it = backend_ctx->gemm_q8_0_rows.find(key);
++    if (it != backend_ctx->gemm_q8_0_rows.end()) {
++        return it->second;
++    }
++#ifdef GGML_OPENCL_EMBED_KERNELS
++    const std::string kernel_src {
++        #include "gemm_q8_0_q8_1_dp4a_rows.cl.h"
++    };
++#else
++    const std::string kernel_src = read_file("gemm_q8_0_q8_1_dp4a_rows.cl");
++#endif
++    std::string opts = "-cl-std=CL3.0 -cl-mad-enable -cl-fast-relaxed-math -DPARTS=" + std::to_string(MM_Q8_0_ROWS_PARTS) + " -DR=" + std::to_string(rows);
++    if (backend_ctx->adreno_use_large_buffer) {
++        opts += " -qcom-enable-large-buffer";
++    }
++    cl_kernel kernel = nullptr;
++    cl_program prog = build_program_from_source_ex(backend_ctx->context, backend_ctx->device, kernel_src.c_str(), opts, /*fatal=*/false, name);
++    if (prog != nullptr) {
++        cl_int err;
++        CL_CHECK((kernel = clCreateKernel(prog, name, &err), err));
++        CL_CHECK(clReleaseProgram(prog));
++        const size_t lws = 64;
++        size_t sg_size = 0;
++        if (clGetKernelSubGroupInfo(kernel, backend_ctx->device, CL_KERNEL_MAX_SUB_GROUP_SIZE_FOR_NDRANGE, sizeof(lws), &lws, sizeof(sg_size), &sg_size, nullptr) != CL_SUCCESS || sg_size != 64) {
++            CL_CHECK(clReleaseKernel(kernel));
++            kernel = nullptr;
++        }
++    }
++    return backend_ctx->gemm_q8_0_rows[key] = kernel;
++}
++
++// GGML_OPENCL_Q8_0_ROWS=0 turns this path off
++static bool ggml_cl_mm_q8_0_rows(ggml_backend_opencl_context * backend_ctx, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    static const bool enabled = [] {
++        const char * e = getenv("GGML_OPENCL_Q8_0_ROWS");
++        return e == nullptr || atoi(e) != 0;
++    }();
++    const int K = src0->ne[0];
++    const int M = src0->ne[1];
++    const int N = src1->ne[1];
++    const auto * extra0 = (const ggml_tensor_extra_cl_q8_0 *) src0->extra;
++    const auto * extra1 = (const ggml_tensor_extra_cl *) src1->extra;
++    const auto * extrad = (const ggml_tensor_extra_cl *) dst->extra;
++    const cl_ulong offset1 = extra1->offset + src1->view_offs;
++    const cl_ulong offsetd = extrad->offset + dst->view_offs;
++    if (!enabled || backend_ctx->adreno_gen != ADRENO_GPU_GEN::X2E || !backend_ctx->has_integer_dot || !backend_ctx->has_khr_subgroup_shuffle || !backend_ctx->fp16_support ||
++        src0->view_src != nullptr || src1->type != GGML_TYPE_F32 || K % 32 != 0 || M % 4 != 0 ||
++        ggml_nrows(src0) != M || ggml_nrows(src1) != N || !ggml_is_contiguous(dst)) {
++        return false;
++    }
++    cl_kernel wide  = ggml_cl_mm_q8_0_rows_get_kernel(backend_ctx, "kernel_gemm_q8_0_q8_1_dp4a_rows", 32);
++    cl_kernel rest  = ggml_cl_mm_q8_0_rows_get_kernel(backend_ctx, "kernel_gemm_q8_0_q8_1_dp4a_rows", 4);
++    cl_kernel quant = ggml_cl_mm_q8_0_rows_get_kernel(backend_ctx, "kernel_gemm_rows_quant", 32);
++    cl_kernel sum   = ggml_cl_mm_q8_0_rows_get_kernel(backend_ctx, "kernel_gemm_rows_sum", 32);
++    if (wide == nullptr || rest == nullptr || quant == nullptr || sum == nullptr) {
++        return false;
++    }
++
++    // activations to 8 bits
++    const cl_int NP    = (cl_int) GGML_PAD(N, 256);
++    const cl_int n_dst = (cl_int) N*M;
++    backend_ctx->prealloc_moe_qa.allocate(backend_ctx->context, (size_t) NP*K);
++    backend_ctx->prealloc_moe_da.allocate(backend_ctx->context, (size_t) NP*(K/32)*sizeof(cl_half));
++    backend_ctx->prealloc_gemm_rows.allocate(backend_ctx->context, (size_t) n_dst*MM_Q8_0_ROWS_PARTS*sizeof(float));
++    CL_CHECK(clSetKernelArg(quant, 0, sizeof(cl_mem),   &extra1->data_device));
++    CL_CHECK(clSetKernelArg(quant, 1, sizeof(cl_ulong), &offset1));
++    CL_CHECK(clSetKernelArg(quant, 2, sizeof(cl_mem),   &backend_ctx->prealloc_moe_qa.buffer));
++    CL_CHECK(clSetKernelArg(quant, 3, sizeof(cl_mem),   &backend_ctx->prealloc_moe_da.buffer));
++    CL_CHECK(clSetKernelArg(quant, 4, sizeof(cl_int),   &K));
++    CL_CHECK(clSetKernelArg(quant, 5, sizeof(cl_int),   &N));
++    CL_CHECK(clSetKernelArg(quant, 6, sizeof(cl_int),   &NP));
++    size_t lane_lws[]  = { 64, 1 };
++    size_t quant_gws[] = { (size_t) GGML_PAD(N, 64), (size_t) K/32 };
++    backend_ctx->enqueue_ndrange_kernel(quant, 2, quant_gws, lane_lws, dst);
++
++    const int main_rows = M/32*32;
++    for (cl_kernel kernel : { wide, rest }) {
++        const int first  = kernel == wide ? 0 : main_rows;
++        const int groups = kernel == wide ? main_rows/32 : (M - main_rows)/4;
++        if (groups == 0) {
++            continue;
++        }
++        int i = 0;
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra0->q));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &extra0->d));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &backend_ctx->prealloc_moe_qa.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &backend_ctx->prealloc_moe_da.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(cl_mem),   &backend_ctx->prealloc_gemm_rows.buffer));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &K));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &M));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &N));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &NP));
++        CL_CHECK(clSetKernelArg(kernel, i++, sizeof(int),      &first));
++        size_t gws[] = { (size_t) CEIL_DIV(N, 256)*64, (size_t) groups, (size_t) MM_Q8_0_ROWS_PARTS };
++        size_t lws[] = { 64, 1, 1 };
++        backend_ctx->enqueue_ndrange_kernel(kernel, 3, gws, lws, dst);
++    }
++    CL_CHECK(clSetKernelArg(sum, 0, sizeof(cl_mem),   &backend_ctx->prealloc_gemm_rows.buffer));
++    CL_CHECK(clSetKernelArg(sum, 1, sizeof(cl_mem),   &extrad->data_device));
++    CL_CHECK(clSetKernelArg(sum, 2, sizeof(cl_ulong), &offsetd));
++    CL_CHECK(clSetKernelArg(sum, 3, sizeof(cl_int),   &n_dst));
++    size_t sum_gws[] = { (size_t) GGML_PAD(n_dst/4, 64) };
++    backend_ctx->enqueue_ndrange_kernel(sum, 1, sum_gws, lane_lws, dst);
++    return true;
++}
++
+ static bool ggml_cl_mm_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
+     GGML_TENSOR_LOCALS(int, ne0, src0, ne);
+     GGML_TENSOR_LOCALS(int, ne1, src1, ne);
+@@ -3212,6 +3323,10 @@ static bool ggml_cl_mm_q8_0_f32(ggml_backend_t backend, const ggml_tensor * src0
+     int r2 = ne12/ne02;
+     int r3 = ne13/ne03;
+ 
++    if (ggml_cl_mm_q8_0_rows(backend_ctx, src0, src1, dst)) {
++        return true;
++    }
++
+     cl_kernel kernel = backend_ctx->mul_mat.kernel_mul_mm_q8_0_f32_l4_lm;
+     const int nth0 = 128; // calculated as (BM*BN)/(TM*TN)
+ 
+@@ -6534,6 +6649,27 @@ void ggml_cl_mul_mat(ggml_backend_t backend, const ggml_tensor * src0, const ggm
+ 
+     ggml_backend_opencl_context *backend_ctx = (ggml_backend_opencl_context *)backend->context;
+ 
++    if (ggml_cl_is_tiled(src0)) {
++        if (ggml_is_contiguous(src1)) {
++            ggml_cl_mul_mat_tiled(backend, src0, src1, dst);
++            return;
++        }
++        ggml_tensor          cont  = *src1;
++        ggml_tensor_extra_cl extra = {};
++        cl_ulong nb[4];
++        backend_ctx->prealloc_src1_cont.allocate(backend_ctx->context, ggml_nelements(src1)*sizeof(float));
++        ggml_cl_copy_to_contiguous(backend, src1, backend_ctx->prealloc_src1_cont.buffer, nb[0], nb[1], nb[2], nb[3]);
++        extra.data_device = backend_ctx->prealloc_src1_cont.buffer;
++        cont.extra     = &extra;
++        cont.view_src  = nullptr;
++        cont.view_offs = 0;
++        for (int i = 0; i < 4; i++) {
++            cont.nb[i] = nb[i];
++        }
++        ggml_cl_mul_mat_tiled(backend, src0, &cont, dst);
++        return;
++    }
++
+     if (ggml_cl_mul_mat_can_use_fwht(backend_ctx, dst)) {
+         ggml_cl_fwht(backend, src1, dst);
+         return;
+diff --git a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
+index 6fd2f35..78c2096 100644
+--- a/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
++++ b/ggml/src/ggml-opencl/ops/mul_mat_id.cpp
+@@ -603,6 +603,15 @@ static bool ggml_cl_moe_reorder_needed(const ggml_backend_opencl_context * backe
+            backend_ctx->prealloc_post_router.buffer == nullptr || backend_ctx->prealloc_emap.buffer == nullptr;
+ }
+ 
++void ggml_cl_moe_reorder(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * ids) {
++    ggml_backend_opencl_context * backend_ctx = (ggml_backend_opencl_context *) backend->context;
++    if (ggml_cl_moe_reorder_needed(backend_ctx, src0, ids)) {
++        moe_router_reoerder(backend, ids, ids->ne[0]);
++        backend_ctx->toggle_reorder = false;
++        backend_ctx->tiles.src1     = nullptr;
++    }
++}
++
+ // Prefill over AoS IQ experts (iq4_xs / iq2_* / iq1_m): group the tokens by expert with the shared
+ // reorder pipeline and run the tiled GEMM, which reads each expert weight once per 32-token tile;
+ // the per-slot GEMV re-reads it for every token. Returns false (caller runs the GEMV) for small
+@@ -1179,6 +1188,11 @@ void ggml_cl_mul_mat_id(ggml_backend_t backend, const ggml_tensor * src0, const
+         backend_ctx->enqueue_ndrange_kernel(kernel_zero, 3, zero_global, zero_local, dst);
+     }
+ 
++    if (ggml_cl_is_tiled(src0)) {
++        ggml_cl_mul_mat_id_tiled(backend, src0, src1, dst);
++        return;
++    }
++
+     int sgs   = 32; // subgroup size
+     int nsg   = 1;  // number of subgroups
+     int nrows = 1;  // number of row in src1
+diff --git a/ggml/src/ggml-opencl/ops/tiles.cpp b/ggml/src/ggml-opencl/ops/tiles.cpp
+new file mode 100644
+index 0000000..0c44073
+--- /dev/null
++++ b/ggml/src/ggml-opencl/ops/tiles.cpp
+@@ -0,0 +1,331 @@
++// Quantized weights in the tile layout of Qualcomm's NPU (see kernels/gemm_tiles.cl), so that GPU and NPU can use one copy.
++// GGML_OPENCL_TILES=1 turns it on, for every quantized weight of a type the NPU has tiles for.
++
++#include "../cl-common.h"
++
++#include <algorithm>
++#include <thread>
++
++static constexpr int TILE = 32;     // rows, inputs and tokens
++
++static size_t tile_size(ggml_type type) {
++    switch (type) {
++        case GGML_TYPE_Q2_K: return 336;
++        case GGML_TYPE_Q3_K: return 512;
++        case GGML_TYPE_Q4_K: return 640;
++        case GGML_TYPE_Q4_0: return 576;
++        case GGML_TYPE_Q5_K: return 768;
++        case GGML_TYPE_Q6_K: return 896;
++        case GGML_TYPE_Q8_0: return 1088;
++        default:             return 0;
++    }
++}
++
++bool ggml_cl_is_tiled(const ggml_tensor * tensor) {
++    static const bool enabled = [] {
++        const char * e = getenv("GGML_OPENCL_TILES");
++        return e != nullptr && atoi(e) != 0;
++    }();
++    if (!enabled || tile_size(tensor->type) == 0 || tensor->op != GGML_OP_NONE || tensor->view_src != nullptr) {
++        return false;
++    }
++    const size_t len = strlen(tensor->name);
++    return len > 7 && strcmp(tensor->name + len - 7, ".weight") == 0 &&
++           tensor->ne[0] % TILE == 0 && tensor->ne[0] >= 8*TILE && tensor->ne[1] % 4 == 0 && tensor->ne[3] == 1;
++}
++
++size_t ggml_cl_tiled_size(const ggml_tensor * tensor) {
++    return tile_size(tensor->type)*(tensor->ne[0]/TILE)*CEIL_DIV(tensor->ne[1], TILE)*tensor->ne[2];
++}
++
++// one tile: 32 rows, inputs 32*k and up. rows beyond the matrix are zero
++static void pack_tile(ggml_type type, const uint8_t * rows, int n_rows, size_t row_size, int k, uint8_t * tile) {
++    memset(tile, 0, tile_size(type));
++    const int j = k%8;      // block of 32 in a K-quant super-block of 256
++    for (int r = 0; r < n_rows; ++r) {
++        const uint8_t * row = rows + r*row_size;
++        if (type == GGML_TYPE_Q8_0) {
++            const uint8_t * b = row + (size_t) k*34;
++            memcpy(tile + 1024 + r*2, b, 2);
++            for (int g = 0; g < 8; ++g) {
++                memcpy(tile + g*128 + r*4, b + 2 + g*4, 4);
++            }
++            continue;
++        }
++        if (type == GGML_TYPE_Q4_0) {
++            const uint8_t * b = row + (size_t) k*18;
++            memcpy(tile + 512 + r*2, b, 2);
++            for (int i = 0; i < 32; ++i) {
++                const int v = i < 16 ? b[2 + i] & 15 : b[2 + i - 16] >> 4;
++                tile[(i/8)*128 + r*4 + i%4] |= (uint8_t) (v << (4*(i/4 & 1)));
++            }
++            continue;
++        }
++        if (type == GGML_TYPE_Q3_K || type == GGML_TYPE_Q2_K) {
++            // Q3_K: third bits[32], the lower two[64], scales[12], d. Q2_K: scales[16], numbers[64], d, dmin
++            const bool q3 = type == GGML_TYPE_Q3_K;
++            const uint8_t * b  = row + (size_t) (k/8)*(q3 ? 110 : 84);
++            const uint8_t * qs = b + (q3 ? 32 : 16) + (j/4)*32;
++            for (int i = 0; i < 32; ++i) {
++                const int g  = i/4;
++                const int at = r*4 + i%4;
++                tile[(g/4)*128 + at] |= (uint8_t) (((qs[i] >> (2*(j%4))) & 3) << (2*(g%4)));
++                if (q3) {
++                    tile[256 + at] |= (uint8_t) ((~(b[i] >> j) & 1) << g);
++                }
++            }
++            ggml_fp16_t d16[2];
++            memcpy(d16, b + (q3 ? 108 : 80), q3 ? 2 : 4);
++            for (int h = 0; h < 2; ++h) {
++                const int n = j*2 + h;
++                if (q3) {
++                    const uint8_t * s  = b + 96;
++                    const int       sc = ((n < 8 ? s[n] & 15 : s[n - 8] >> 4) | ((s[8 + n%4] >> (2*(n/4))) & 3) << 4) - 32;
++                    const ggml_fp16_t f = ggml_fp32_to_fp16(ggml_fp16_to_fp32(d16[0])*sc);
++                    memcpy(tile + 384 + (h*32 + r)*2, &f, 2);
++                } else {
++                    tile[256 + h*32 + r] = b[n];
++                }
++            }
++            if (!q3 && r/8 == j%4) {
++                const ggml_fp16_t f = j < 4 ? d16[0] : (ggml_fp16_t) (d16[1] ^ 0x8000);
++                memcpy(tile + 320 + (r%8)*2, &f, 2);
++            }
++            continue;
++        }
++        uint8_t v[32];
++        if (type == GGML_TYPE_Q6_K) {
++            // ql[128], qh[64], scales[16], d
++            const uint8_t * b = row + (size_t) (k/8)*210;
++            const uint8_t * l = b + (j/4)*64 + (j%2)*32;
++            const uint8_t * h = b + 128 + (j/4)*32;
++            for (int i = 0; i < 32; ++i) {
++                v[i] = (uint8_t) ((j & 2 ? l[i] >> 4 : l[i] & 15) | ((h[i] >> (2*(j%4))) & 3) << 4);
++            }
++            ggml_fp16_t d16;
++            memcpy(&d16, b + 208, 2);
++            const float d = ggml_fp16_to_fp32(d16);
++            for (int s = 0; s < 2; ++s) {
++                const ggml_fp16_t f = ggml_fp32_to_fp16(d*((const int8_t *) b)[192 + j*2 + s]);
++                memcpy(tile + 768 + (s*32 + r)*2, &f, 2);
++            }
++        } else {
++            // d, dmin, scales[12], then for Q5_K the fifth bits[32], then the half-bytes[128]
++            const bool q5 = type == GGML_TYPE_Q5_K;
++            const uint8_t * b  = row + (size_t) (k/8)*(q5 ? 176 : 144);
++            const uint8_t * s  = b + 4;
++            const uint8_t * qh = b + 16;
++            const uint8_t * qs = b + (q5 ? 48 : 16) + (j/2)*32;
++            const int sc = j < 4 ? s[j] & 63     : (s[j + 4] & 15) | (s[j - 4] >> 6) << 4;
++            const int mn = j < 4 ? s[j + 4] & 63 : (s[j + 4] >> 4) | (s[j]     >> 6) << 4;
++            for (int i = 0; i < 32; ++i) {
++                v[i] = j & 1 ? qs[i] >> 4 : qs[i] & 15;
++                if (q5) {
++                    v[i] |= ((qh[i] >> j) & 1) << 4;
++                }
++            }
++            ggml_fp16_t d16[2];
++            memcpy(d16, b, 4);
++            const ggml_fp16_t f[2] = { ggml_fp32_to_fp16(ggml_fp16_to_fp32(d16[0])*sc), ggml_fp32_to_fp16(-ggml_fp16_to_fp32(d16[1])*mn) };
++            memcpy(tile + 512 + r*4, f, 4);
++        }
++        for (int i = 0; i < 32; ++i) {
++            const int g  = i/4;
++            const int at = r*4 + i%4;
++            tile[(g/2)*128 + at] |= (uint8_t) ((v[i] & 15) << (4*(g & 1)));
++            if (type == GGML_TYPE_Q5_K) {
++                tile[640 + at] |= (uint8_t) ((v[i] >> 4) << g);
++            } else if (type == GGML_TYPE_Q6_K) {
++                tile[512 + (g/4)*128 + at] |= (uint8_t) ((v[i] >> 4) << (2*(g%4)));
++            }
++        }
++    }
++}
++
++// The tiles as texels, made at the first use or by ggml_cl_tiled_set. In shared memory the caller may have written them itself.
++static cl_mem tiles_image(ggml_backend_opencl_context * backend_ctx, const ggml_tensor * tensor) {
++    auto * extra = (ggml_tensor_extra_cl *) tensor->extra;
++    if (extra->tiles == nullptr) {
++        cl_int err;
++        const cl_buffer_region region = { (size_t) extra->offset, ggml_cl_tiled_size(tensor) };
++        cl_mem part = clCreateSubBuffer(extra->data_device, CL_MEM_READ_ONLY, CL_BUFFER_CREATE_TYPE_REGION, &region, &err);
++        CL_CHECK(err);
++        const cl_image_format format = { CL_RGBA, CL_UNSIGNED_INT32 };
++        cl_image_desc desc = {};
++        desc.image_type  = CL_MEM_OBJECT_IMAGE1D_BUFFER;
++        desc.image_width = region.size/16;
++        desc.buffer      = part;
++        CL_CHECK((extra->tiles = clCreateImage(backend_ctx->context, CL_MEM_READ_ONLY, &format, &desc, NULL, &err), err));
++        CL_CHECK(clReleaseMemObject(part));
++    }
++    return extra->tiles;
++}
++
++void ggml_cl_tiled_set(ggml_backend_opencl_context * backend_ctx, ggml_tensor * tensor, const void * data) {
++    auto * extra = (ggml_tensor_extra_cl *) tensor->extra;
++    const size_t  ts       = tile_size(tensor->type);
++    const size_t  row_size = ggml_row_size(tensor->type, tensor->ne[0]);
++    const int64_t kb       = tensor->ne[0]/TILE;
++    const int64_t m        = tensor->ne[1];
++    const int64_t strips   = CEIL_DIV(m, TILE);
++    const int64_t n        = strips*tensor->ne[2];
++    std::vector<uint8_t> packed(ggml_cl_tiled_size(tensor));
++    std::vector<std::thread> workers;
++    const int64_t n_workers = std::min<int64_t>(n, std::clamp<int64_t>(std::thread::hardware_concurrency()/2, 1, 6));
++    for (int64_t w = 0; w < n_workers; ++w) {
++        workers.emplace_back([&, w] {
++            for (int64_t s = n*w/n_workers; s < n*(w + 1)/n_workers; ++s) {
++                const int64_t  first = s%strips*TILE;
++                const uint8_t * rows = (const uint8_t *) data + (size_t) (s/strips*m + first)*row_size;
++                for (int64_t k = 0; k < kb; ++k) {
++                    pack_tile(tensor->type, rows, (int) std::min<int64_t>(TILE, m - first), row_size, (int) k, packed.data() + (size_t) (s*kb + k)*ts);
++                }
++            }
++        });
++    }
++    for (std::thread & t : workers) {
++        t.join();
++    }
++    CL_CHECK(clEnqueueWriteBuffer(backend_ctx->queue, extra->data_device, CL_TRUE, extra->offset, packed.size(), packed.data(), 0, NULL, NULL));
++    tiles_image(backend_ctx, tensor);
++}
++
++// fours: how many fours of tokens a lane takes, 0 for a single token
++static const ggml_opencl_tiles::programs & get_kernels(ggml_backend_opencl_context * backend_ctx, int kind, bool moe, int fours) {
++    const auto key = std::make_tuple(kind, (int) moe, fours);
++    const auto it  = backend_ctx->tiles.kernels.find(key);
++    if (it != backend_ctx->tiles.kernels.end()) {
++        return it->second;
++    }
++#ifdef GGML_OPENCL_EMBED_KERNELS
++    const std::string kernel_src {
++        #include "gemm_tiles.cl.h"
++    };
++#else
++    const std::string kernel_src = read_file("gemm_tiles.cl");
++#endif
++    std::string opts = "-cl-std=CL3.0 -cl-mad-enable -cl-fast-relaxed-math -DKIND=" + std::to_string(kind) +
++        " -DMOE=" + (moe ? "1" : "0") + " -DTQ=" + std::to_string(fours);
++    if (backend_ctx->adreno_use_large_buffer) {
++        opts += " -qcom-enable-large-buffer";
++    }
++    cl_program prog = build_program_from_source_ex(backend_ctx->context, backend_ctx->device, kernel_src.c_str(), opts, /*fatal=*/true, "kernel_gemm_tiles");
++    ggml_opencl_tiles::programs p;
++    cl_int err;
++    CL_CHECK((p.quant = clCreateKernel(prog, "kernel_tiles_quant", &err), err));
++    CL_CHECK((p.gemm  = clCreateKernel(prog, "kernel_gemm_tiles", &err), err));
++    CL_CHECK(clReleaseProgram(prog));
++    return backend_ctx->tiles.kernels[key] = p;
++}
++
++template <typename T> static void arg(cl_kernel kernel, int & i, const T & value) {
++    CL_CHECK(clSetKernelArg(kernel, i++, sizeof(T), &value));
++}
++
++// ids: which experts the tokens use, or nullptr for a plain product. tiles: at most so many tiles of tokens
++static void tiles_mul(ggml_backend_opencl_context * backend_ctx, const ggml_tensor * src0, const ggml_tensor * src1, const ggml_tensor * ids, ggml_tensor * dst, size_t tiles) {
++    GGML_ASSERT(src1->type == GGML_TYPE_F32 && ggml_is_contiguous(src1) && ggml_is_contiguous(dst));
++    const bool   moe  = ids != nullptr;
++    const cl_int KB   = (cl_int) (src0->ne[0]/TILE);
++    const cl_int M    = (cl_int) src0->ne[1];
++    const cl_int N    = (cl_int) ggml_nrows(src1);
++    const int    kind = src0->type == GGML_TYPE_Q4_K ? 4 : src0->type == GGML_TYPE_Q4_0 ? (((const ggml_tensor_extra_cl *) src0->extra)->tiles_in_pairs ? 41 : 40) : src0->type == GGML_TYPE_Q5_K ? 5 : src0->type == GGML_TYPE_Q6_K ? 6 :
++                        src0->type == GGML_TYPE_Q3_K ? 3 : src0->type == GGML_TYPE_Q2_K ? 2 : 8;
++    const int    fours = N == 1 ? 0 : kind == 6 || kind < 4 || (kind == 8 && M < 512) || N <= 4 ? 1 : 2;
++    const auto & kernels = get_kernels(backend_ctx, kind, moe, fours);
++    auto & t = backend_ctx->tiles;
++
++    // activations in 8 bits. gate and up of the experts, and query, key and value of attention, have the same
++    const ggml_tensor * same = src1 == dst->src[1] ? src1 : nullptr;    // not for a copy the caller made
++    t.allocate(backend_ctx->context, tiles*TILE*KB);
++    const cl_int area = (cl_int) (tiles*TILE*KB/4);     // texels of one kind of sums
++    if (same == nullptr || t.src1 != same || t.ids != ids || t.n_inputs != KB || (kind == 2 && !t.halves)) {
++        const auto * extra1 = (const ggml_tensor_extra_cl *) src1->extra;
++        const cl_ulong offset1 = extra1->offset + src1->view_offs;
++        cl_kernel k = kernels.quant;
++        int i = 0;
++        arg(k, i, extra1->data_device);
++        arg(k, i, offset1);
++        arg(k, i, t.words.buffer);
++        arg(k, i, t.scales.buffer);
++        arg(k, i, t.sums.buffer);
++        if (moe) {
++            const cl_int per_token = (cl_int) (ids->ne[0]/src1->ne[1]);
++            arg(k, i, backend_ctx->prealloc_post_router.buffer);
++            arg(k, i, backend_ctx->prealloc_total_tiles.buffer);
++            arg(k, i, per_token);
++        }
++        arg(k, i, KB);
++        arg(k, i, N);
++        if (kind == 2) {
++            arg(k, i, area);
++        }
++        size_t lx = 64;
++        while (lx > (size_t) KB) {
++            lx /= 2;
++        }
++        size_t lws[] = { lx, 64/lx };
++        size_t gws[] = { (size_t) GGML_PAD((size_t) KB, lws[0]), (size_t) GGML_PAD(tiles*(TILE/4), lws[1]) };
++        backend_ctx->enqueue_ndrange_kernel(k, 2, gws, lws, dst);
++        t.src1     = same;
++        t.ids      = ids;
++        t.n_inputs = KB;
++        t.halves   = kind == 2;
++    }
++
++    const cl_mem weights = tiles_image(backend_ctx, src0);
++    const auto * extrad = (const ggml_tensor_extra_cl *) dst->extra;
++    const cl_ulong offsetd = extrad->offset + dst->view_offs;
++    const cl_int   first   = 0;
++    cl_kernel k = kernels.gemm;
++    int i = 0;
++    arg(k, i, weights);
++    arg(k, i, first);
++    arg(k, i, t.words_image);
++    arg(k, i, t.scales_image);
++    arg(k, i, t.sums_image);
++    if (moe) {
++        arg(k, i, backend_ctx->prealloc_post_router.buffer);
++        arg(k, i, backend_ctx->prealloc_emap.buffer);
++        arg(k, i, backend_ctx->prealloc_total_tiles.buffer);
++    }
++    arg(k, i, extrad->data_device);
++    arg(k, i, offsetd);
++    arg(k, i, KB);
++    arg(k, i, M);
++    arg(k, i, N);
++    if (kind == 2) {
++        arg(k, i, area);
++    }
++    if (fours == 0) {
++        size_t lws[] = { 64, 1, 1 };
++        size_t gws[] = { (size_t) CEIL_DIV(M, TILE)*64, 1, moe ? tiles : 1 };
++        backend_ctx->enqueue_ndrange_kernel(k, 3, gws, lws, dst);
++    } else if (moe) {
++        size_t lws[] = { 64, 1, 1 };
++        size_t gws[] = { (size_t) GGML_PAD(M/4, 64), (size_t) (TILE/4/fours), tiles };
++        backend_ctx->enqueue_ndrange_kernel(k, 3, gws, lws, dst);
++    } else {
++        // 8 lanes for the rows times 8 for the tokens, or more rows with few tokens
++        const size_t lanes = CEIL_DIV(N, 4*fours);
++        size_t ly = 8;
++        while (ly > lanes) {
++            ly /= 2;
++        }
++        size_t lws[] = { 64/ly, ly };
++        size_t gws[] = { (size_t) GGML_PAD((size_t) M/4, lws[0]), (size_t) GGML_PAD(lanes, lws[1]) };
++        backend_ctx->enqueue_ndrange_kernel(k, 2, gws, lws, dst);
++    }
++}
++
++void ggml_cl_mul_mat_tiled(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    tiles_mul((ggml_backend_opencl_context *) backend->context, src0, src1, nullptr, dst, CEIL_DIV(ggml_nrows(src1), TILE));
++}
++
++void ggml_cl_mul_mat_id_tiled(ggml_backend_t backend, const ggml_tensor * src0, const ggml_tensor * src1, ggml_tensor * dst) {
++    const ggml_tensor * ids = dst->src[2];
++    ggml_cl_moe_reorder(backend, src0, ids);
++    // every expert can have one tile that is not full, but there are no more tiles than uses
++    const int64_t uses = ids->ne[0]*ids->ne[1];
++    tiles_mul((ggml_backend_opencl_context *) backend->context, src0, src1, ids, dst, (size_t) std::min(uses, uses/TILE + src0->ne[2]));
++}
+diff --git a/ggml/src/ggml-opencl/repack.cpp b/ggml/src/ggml-opencl/repack.cpp
+index 997d6e1..1b14997 100644
+--- a/ggml/src/ggml-opencl/repack.cpp
++++ b/ggml/src/ggml-opencl/repack.cpp
+@@ -185,6 +185,12 @@ void ggml_backend_opencl_buffer_set_tensor(ggml_backend_buffer_t buffer, ggml_te
+     cl_context context = backend_ctx->context;
+     cl_command_queue queue = backend_ctx->queue;
+ 
++    if (ggml_cl_is_tiled(tensor)) {
++        GGML_ASSERT(offset == 0 && size == ggml_nbytes(tensor));
++        ggml_cl_tiled_set(backend_ctx, tensor, data);
++        return;
++    }
++
+ #ifdef GGML_OPENCL_SOA_Q
+     if (tensor->type == GGML_TYPE_Q2_K) {
+         GGML_ASSERT(offset == 0 && size == ggml_nbytes(tensor));
+diff --git a/ggml/src/ggml-opencl/unpack.cpp b/ggml/src/ggml-opencl/unpack.cpp
+index 9255840..d08c4b5 100644
+--- a/ggml/src/ggml-opencl/unpack.cpp
++++ b/ggml/src/ggml-opencl/unpack.cpp
+@@ -38,6 +38,8 @@ void ggml_backend_opencl_buffer_get_tensor(ggml_backend_buffer_t buffer, const g
+     // Make sure all previously submitted commands in other devices are finished.
+     sync_with_other_backends(backend_ctx);
+ 
++    GGML_ASSERT(!ggml_cl_is_tiled(tensor) && "reading back weights in tiles is not implemented");
++
+ #ifdef GGML_OPENCL_SOA_Q
+     if (tensor->type == GGML_TYPE_Q2_K) {
+         ggml_tensor_extra_cl_q2_K * extra = (ggml_tensor_extra_cl_q2_K *)tensor->extra;

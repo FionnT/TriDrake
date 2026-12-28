@@ -1,0 +1,7 @@
+<|im_start|>user
+Compare electric cars, plug-in hybrids and petrol cars for a family that drives 12,000 km a year, mostly short trips, with two long holiday trips. Give a table first and then a recommendation.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

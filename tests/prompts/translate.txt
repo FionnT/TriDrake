@@ -1,0 +1,9 @@
+<|im_start|>user
+Translate this into Spanish and then into German:
+
+The museum opens at nine on weekdays and at ten on Sundays. Children under twelve do not pay. Please leave large bags in the lockers near the entrance, and do not use flash when you take pictures. The guided tour starts every hour in front of the old clock and takes about forty minutes.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

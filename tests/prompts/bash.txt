@@ -1,0 +1,7 @@
+<|im_start|>user
+Write a bash script that backs up a folder to a dated tar.gz file, keeps only the seven newest backups, and writes a line to a log file for every run. It should stop with a clear message if the folder does not exist or the disk has less than 1 GB free.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

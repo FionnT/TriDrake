@@ -1,0 +1,77 @@
+// Keys and values of the conversation, for the ten sparse-attention layers, in 8 bits (Q8_0).
+//
+// The layout is that of llama.cpp's own cache: one tensor per layer for keys and one for values, one row per token, in a row the 256 values of
+// key/value head 0 and then of head 1. So when the NPU has read a prompt, the engine uses llama.cpp's cache in place and nothing is copied.
+//
+// Rows are only ever written behind the committed ones. A wrong guess leaves a row that the next pass overwrites.
+#pragma once
+#include "base/buffer.h"
+#include "math/attend8.h"
+#include "model/spec.h"
+#include <algorithm>
+#include <cstring>
+#include <utility>
+
+namespace tridrake {
+
+class KvCache {
+public:
+    static constexpr size_t HEAD_BYTES = ATTEND_BYTES, ROW_BYTES = N_KV_HEAD * HEAD_BYTES; // 272, 544
+    static_assert(HEAD_DIM == ATTEND_DIM);
+
+    // memory of its own; pages count only once they are used
+    void allocate(int rows) {
+        own.alloc(size_t(2) * N_SPARSE * rows * ROW_BYTES);
+        for (int a = 0; a < N_SPARSE; ++a) {
+            k[a] = own + size_t(2 * a) * rows * ROW_BYTES;
+            v[a] = own + size_t(2 * a + 1) * rows * ROW_BYTES;
+        }
+        capacity = rows;
+    }
+
+    // from now on use somebody else's memory of the same layout; the old contents are gone
+    void attach(uint8_t* const* keys, uint8_t* const* values, int rows) {
+        own.release();
+        for (int a = 0; a < N_SPARSE; ++a) {
+            k[a] = keys[a];
+            v[a] = values[a];
+        }
+        capacity = rows;
+    }
+
+    // back to memory of its own, for so many rows; what is in the other memory comes along
+    void leave(int rows) {
+        KvCache old;
+        std::copy_n(k, N_SPARSE, old.k);
+        std::copy_n(v, N_SPARSE, old.v);
+        const size_t bytes = size_t(std::min(rows, capacity)) * ROW_BYTES;
+        std::swap(own.p, old.own.p);
+        std::swap(own.n, old.own.n);
+        allocate(rows);
+        for (int a = 0; a < N_SPARSE; ++a) {
+            memcpy(k[a], old.k[a], bytes);
+            memcpy(v[a], old.v[a], bytes);
+        }
+    }
+
+    bool uses(const uint8_t* keys_of_first_layer) const { return k[0] == keys_of_first_layer; }
+
+    int rows() const { return capacity; }
+
+    // layer index a (0..9), key/value head g, token position p
+    uint8_t* key(int a, int g, int p) const { return k[a] + size_t(p) * ROW_BYTES + g * HEAD_BYTES; }
+
+    uint8_t* value(int a, int g, int p) const { return v[a] + size_t(p) * ROW_BYTES + g * HEAD_BYTES; }
+
+    void write(int a, int g, int p, const float* key_values, const float* value_values) {
+        q80(key_values, key(a, g, p), HEAD_DIM);
+        q80(value_values, value(a, g, p), HEAD_DIM);
+    }
+
+private:
+    uint8_t *k[N_SPARSE] = {}, *v[N_SPARSE] = {};
+    int capacity = 0;
+    Buffer<uint8_t> own;
+};
+
+} // namespace tridrake

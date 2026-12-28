@@ -1,0 +1,7 @@
+<|im_start|>user
+Write a header-only C++20 class template RingBuffer<T, N> with push, pop, front, back, size, full and iterators that work with range-based for loops. No heap allocation. Show a short example of its use.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

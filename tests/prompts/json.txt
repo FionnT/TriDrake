@@ -1,0 +1,11 @@
+<|im_start|>user
+Turn these notes into JSON with the fields name, date (ISO), place, attendees (a list) and topics (a list). Return only the JSON.
+
+Kickoff on 14 March 2026 in the Lisbon office, Marta, Jonas and Priya were there, we talked about the budget, hiring and the new website.
+Review on 2 April 2026, online, with Marta, Priya and Tom: website design, test results.
+Closing meeting 30 April 2026, Lisbon office, everyone from the first two meetings: lessons learned, next project, party.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

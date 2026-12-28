@@ -1,0 +1,7 @@
+<|im_start|>user
+I have the tables orders(id, customer_id, created_at, total) and customers(id, name, country) in PostgreSQL. Write a query that lists, for every country, the three customers with the highest total spending in the last 90 days, with their rank and their share of the country's spending. Then explain how the query works.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

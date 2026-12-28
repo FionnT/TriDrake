@@ -1,0 +1,7 @@
+<|im_start|>user
+Explain to a curious fifteen-year-old why the sky is blue but sunsets are red. Use everyday comparisons and no formulas.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

@@ -1,0 +1,7 @@
+<|im_start|>user
+Write the opening of a short story about a lighthouse keeper who receives a letter addressed to the person who lived there a hundred years ago.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

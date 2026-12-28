@@ -1,0 +1,7 @@
+<|im_start|>user
+请用中文解释什么是复利，并举一个具体的例子，说明每年存一万元、年利率百分之四、存二十年之后大约有多少钱。<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

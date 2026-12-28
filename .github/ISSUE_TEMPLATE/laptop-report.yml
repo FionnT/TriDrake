@@ -1,0 +1,25 @@
+name: Report from another laptop
+description: The result of "tridrake --check" on your computer
+title: "[check] "
+labels: ["laptop report"]
+body:
+  - type: input
+    id: laptop
+    attributes:
+      label: Laptop
+      description: Maker and model. Leave out serial numbers.
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: Output of "tridrake --check"
+      description: All of it. It has no names of people, folders or files.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else
+      description: "For example: was it on battery, what else was running, did anything look odd or slow?"

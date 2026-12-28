@@ -1,0 +1,7 @@
+<|im_start|>user
+Write a polite but firm email to a landlord. The heating has been broken for nine days, two earlier messages got no answer, and I want a repair date by Friday and a rent reduction for the days without heating.<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+

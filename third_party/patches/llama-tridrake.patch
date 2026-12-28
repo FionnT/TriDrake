@@ -1,0 +1,159 @@
+--- a/src/models/qwen4exp.cpp
++++ b/src/models/qwen4exp.cpp
+@@ -505,11 +505,6 @@
+     ggml_build_forward_expand(gf, res_hc);
+ 
+     for (int il = 0; il < n_layer; ++il) {
+-        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
+-            res->t_layer_inp[il] = hc_stream_mean(ctx0, res_hc);
+-            cb(res->t_layer_inp[il], "layer_inp", il);
+-            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
+-        }
+ 
+         if (hparams.is_ple(il)) {
+             res_hc = build_ple(inp->get_recr(), ple_emb, res_hc, il);
+@@ -523,6 +518,13 @@
+                 model.layers[il].hc_attn_down_inject,
+                 il);
+         ggml_tensor * cur = attn_mix.cur;
++        if ((size_t) il < cparams.embeddings_layer_inp.size() && cparams.embeddings_layer_inp[il]) {
++            // Export a private feature copy. Preserve hc_mixed naming and
++            // keep the live target activation out of the graph output list.
++            res->t_layer_inp[il] = ggml_dup(ctx0, cur);
++            cb(res->t_layer_inp[il], "layer_inp", il);
++            ggml_build_forward_expand(gf, res->t_layer_inp[il]);
++        }
+ 
+         ggml_build_forward_expand(gf, cur);
+ 
+@@ -1168,10 +1170,30 @@
+     state = ggml_reshape_4d(ctx0, state, head_v_dim, head_v_dim, num_v_heads, n_seqs);
+     cb(state, "state_predelta", il);
+ 
+-    ggml_tensor * conv_output_proper = ggml_ssm_conv(ctx0, conv_input, conv_kernel);
+-    cb(conv_output_proper, "conv_output_raw", il);
+-
+-    ggml_tensor * conv_output_silu = ggml_silu(ctx0, conv_output_proper);
++    ggml_tensor * conv_output_silu;
++    // Keep the normal path on CPU, where SSM_CONV cannot consume pitched rows.
++    const char * buf = n_seq_tokens > 1024 && conv_kernel->buffer ? ggml_backend_buffer_name(conv_kernel->buffer) : "";
++    if (n_seq_tokens > 1024 && n_seq_tokens <= 2048 && n_seqs == 1 &&
++            std::string(buf).find("HTP") != std::string::npos) {
++        const int64_t halo = conv_kernel_size - 1;
++        // Pack both windows at the edges of each recurrent group. Keep
++        // the interior pitched, sharing the same halo and single state store.
++        const bool first = il == 0 || !hparams.is_recr(il - 1);
++        const bool last = il + 1 == n_layer || !hparams.is_recr(il + 1);
++        auto window = [&](int64_t start, int64_t count) {
++            auto * v = ggml_view_3d(ctx0, conv_input, count + halo, conv_channels, 1,
++                    conv_input->nb[1], conv_input->nb[2], start * conv_input->nb[0]);
++            if (first || last) v = ggml_cont(ctx0, v);
++            return ggml_silu(ctx0, ggml_ssm_conv(ctx0, v, conv_kernel));
++        };
++        auto * left  = window(0, 1024);
++        auto * right = window(1024, n_seq_tokens - 1024);
++        conv_output_silu = ggml_concat(ctx0, left, right, 1);
++    } else {
++        auto * conv_output_proper = ggml_ssm_conv(ctx0, conv_input, conv_kernel);
++        cb(conv_output_proper, "conv_output_raw", il);
++        conv_output_silu = ggml_silu(ctx0, conv_output_proper);
++    }
+     cb(conv_output_silu, "conv_output_silu", il);
+ 
+     ggml_tensor * conv_qkv_mix = conv_output_silu;
+@@ -1502,13 +1524,16 @@
+ 
+     ggml_tensor * w = model.layers[il].ple_conv1d;
+ 
+-    ggml_tensor * padded2 = ggml_reshape_3d(ctx0, padded, padded->ne[0], 1, hc_dim * n_seqs);
+-    ggml_tensor * kshape = ggml_new_tensor_2d(ctx0, GGML_TYPE_F32, kern, 1);
+-    ggml_tensor * im = ggml_im2col(ctx0, kshape, padded2, 1, 0, 0, 0, dil, 0, false, GGML_TYPE_F32);
+-    ggml_tensor * x = ggml_reshape_4d(ctx0, im, kern, n_seq_tokens, hc_dim, n_seqs);
+-    ggml_tensor * y = ggml_mul_mat(ctx0, w, x);
+-    y = ggml_cont(ctx0, ggml_permute(ctx0, y, 2, 1, 0, 3));
+-    ggml_tensor * conv_out = ggml_reshape_3d(ctx0, y, hc_dim, n_seq_tokens, n_seqs);
++    // tridrake: depthwise dilated causal conv as kern shifted multiply-adds, y[t,c] = sum_k w[k,c] * padded[t + k*dil, c].
++    // The im2col + batched mat-mul form (hc_dim mat-muls of kern x 1) runs on the NPU's slow flat vector path.
++    ggml_tensor * acc = nullptr;
++    for (int64_t k = 0; k < kern; ++k) {
++        ggml_tensor * xk = ggml_view_3d(ctx0, padded, n_seq_tokens, hc_dim, n_seqs, padded->nb[1], padded->nb[2], k * dil * ggml_element_size(padded));
++        ggml_tensor * wk = ggml_cast(ctx0, ggml_view_2d(ctx0, w, 1, hc_dim, w->nb[2], k * ggml_element_size(w)), GGML_TYPE_F32);
++        ggml_tensor * t  = ggml_mul(ctx0, xk, wk);
++        acc = acc ? ggml_add(ctx0, acc, t) : t;
++    }
++    ggml_tensor * conv_out = ggml_cont(ctx0, ggml_permute(ctx0, acc, 1, 0, 2, 3)); // [hc_dim, n_seq_tokens, n_seqs]
+ 
+     conv_out = ggml_silu(ctx0, conv_out);
+     conv_out = ggml_reshape_3d(ctx0, conv_out, n_embd, hc, n_tokens);
+@@ -1516,3 +1541,71 @@
+ 
+     return ggml_add(ctx0, hidden, ggml_add(ctx0, gated, conv_out));
+ }
++
++//
++// used by the TriDrake engine
++//
++
++// the loaded tensors, by name (ggml_tensor::name); returns how many there are
++extern "C" __declspec(dllexport) int tridrake_model_tensors(const llama_model * model, ggml_tensor ** out, int cap) {
++    int n = 0;
++    for (const auto & it : model->tensors_by_name) {
++        if (n < cap) {
++            out[n] = it.second;
++        }
++        ++n;
++    }
++    return n;
++}
++
++// the cache tensors of every sparse-attention layer, in layer order: keys, values (rows of tokens, not transposed) and index keys.
++// returns the number of these layers, or -1 if the memory is of another kind
++extern "C" __declspec(dllexport) int tridrake_cache_tensors(llama_context * ctx, ggml_tensor ** k, ggml_tensor ** v, ggml_tensor ** idx, int cap) {
++    auto * mem = dynamic_cast<llama_memory_hybrid_idx *>(llama_get_memory(ctx));
++    if (!mem || !mem->get_mem_idx() || mem->get_mem_attn()->get_n_stream() != 1) {
++        return -1;
++    }
++
++    const auto & hparams = llama_get_model(ctx)->hparams;
++
++    // a view leads to the values' tensor, which has no accessor of its own
++    ggml_init_params params = { ggml_tensor_overhead()*hparams.n_layer_all, nullptr, true };
++    ggml_context_ptr views { ggml_init(params) };
++
++    llama_kv_cache::slot_info first;
++    first.s0 = first.s1 = 0;
++
++    int n = 0;
++    for (uint32_t il = 0; il < hparams.n_layer(); ++il) {
++        if (hparams.is_recr(il)) {
++            continue;
++        }
++        if (n < cap) {
++            k[n]   = mem->get_mem_attn()->get_k_storage(il);
++            v[n]   = mem->get_mem_attn()->get_v(views.get(), il, 1, first)->view_src;
++            idx[n] = mem->get_mem_idx()->get_k_storage(il);
++        }
++        ++n;
++    }
++    return n;
++}
++
++// is the token at position i in row i of the caches, for all i < n?
++extern "C" __declspec(dllexport) bool tridrake_cache_in_order(llama_context * ctx, int n) {
++    auto * mem = dynamic_cast<llama_memory_hybrid_idx *>(llama_get_memory(ctx));
++    if (!mem || !mem->get_mem_idx()) {
++        return false;
++    }
++    for (const llama_kv_cache * kv : { mem->get_mem_attn(), mem->get_mem_idx() }) {
++        const auto & cells = kv->get_cells(0);
++        if (n > (int) cells.size()) {
++            return false;
++        }
++        for (int i = 0; i < n; ++i) {
++            if (cells.is_empty(i) || cells.pos_get(i) != i) {
++                return false;
++            }
++        }
++    }
++    return true;
++}

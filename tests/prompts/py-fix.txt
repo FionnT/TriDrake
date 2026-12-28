@@ -1,0 +1,20 @@
+<|im_start|>user
+This function should return the length of the longest run of equal values in a list, but it gives wrong results. Find the bugs, explain each one in a sentence, and give the corrected function.
+
+```python
+def longest_run(values):
+    best = 0
+    run = 0
+    for i in range(len(values)):
+        if values[i] == values[i - 1]:
+            run += 1
+        else:
+            best = max(best, run)
+            run = 0
+    return best
+```<|im_end|>
+<|im_start|>assistant
+<think>
+
+</think>
+
