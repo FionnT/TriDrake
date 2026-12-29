@@ -1,5 +1,7 @@
 # TriDrake
 
+**Run a 35B local LLM on your Snapdragon laptop.** Tested on the ASUS Zenbook A16 with the Snapdragon X2 Elite Extreme and 48 GB.
+
 An inference engine currently optimized for one model on one family of chips: **Qwen4-35B-A3B on the Snapdragon X2 Elite** and above, under Windows 11 ARM64.
 
 The engine utilizes the three brains of the platform, NPU, GPU and CPU, together on one copy of the weights and the conversation to maximize the performance. It also uses a draft model to improve the writing speed. When the CPU writes, the text is exactly the one the model would write without drafts; when the GPU writes, a word can differ now and then.  In addition, the engine targets to support consistent performance at up to 512K context window to better support the real world the agentic and coding use cases.
@@ -56,6 +58,7 @@ All numbers were measured with the recommended model and draft model, on one lap
 
 - A laptop with a Snapdragon X2 Elite Extreme and 48 GB of memory, of which about 27 GB must be free, or 30 GB for contexts of 512K, 33 GB in the quiet mode. **Snapdragon X2 Elite with 64 GB: should work, nobody has tried it yet. [Testers wanted](#testers-wanted)**
 - Windows 11 on Arm
+- Adreno graphics driver 32.0.187.1 or newer. Version 32.0.181.0 is reported to make AI on the GPU much slower.
 - The [recommended models](#recommended-models), 43 GB on the SSD. For the download 46 GB must be free
 
 ## Start
