@@ -4,6 +4,7 @@
 #include "npu/part.h"
 #include <algorithm>
 #include <cstring>
+#include <thread>
 
 namespace tridrake {
 
@@ -32,8 +33,8 @@ static void pack_history(const float* ring, int n, ggml_tensor* t) {
 PartialReader::PartialReader(int cpu_layers) : Reader("NPU and CPU"), cpu_layers(std::clamp(cpu_layers, 2, N_LAYER - 1)) {}
 
 Reader::Cost PartialReader::cost() const {
-    // the CPU reads its layers, then the NPU the others: for one batch they do not overlap
-    return {400, cpu_layers * CPU_LAYER_MS + (N_LAYER - cpu_layers) * NPU_LAYER_MS};
+    // the CPU reads its layers and the NPU the others at the same time: the slower of the two counts
+    return {400, std::max(cpu_layers * CPU_LAYER_MS, (N_LAYER - cpu_layers) * NPU_LAYER_MS)};
 }
 
 bool PartialReader::open(const char*, int ctx, Model& M) {
@@ -82,28 +83,60 @@ void PartialReader::clear() {
     synced = 0;
 }
 
-// n tokens of the text from pos on: the CPU takes them through its layers, the NPU through the rest
+// n tokens of the text from pos on: the CPU takes them through its layers, the NPU through the rest, both at the same time.
+// In chunks of CHUNK tokens: while the NPU reads chunk j the CPU reads its layers of chunk j+1, which do not depend on the NPU. The CPU is the
+// slower one here (13 layers at 0.21 ms against 27 at 0.03), so the NPU's pass hides behind the CPU's.
+// Measured on 4096 tokens, ctx 4608, as the ratio of this read to the CPU-only read in the same process (the machine drifts, the ratio does not):
+// whole batch 0.469, 128 0.419, 256 0.445, 512 0.450, two runs each. Chunks of 32 are far worse (0.575): each graph makes the NPU read its
+// 12.9 GB of weights again, which is about 180 ms, so the chunks must stay large. 128 is the best of these.
 bool PartialReader::step(const std::vector<int>& all, int pos, int n, int features) {
     if (const char* s = part->trouble()) return fail(s);
     if (!eng) return fail("no engine");
     leave_if_asked("reading");
     Engine& e = *eng;
-    flow.resize(std::max(flow.size(), size_t(n) * N_STREAM * N_EMBD));
+    constexpr int CHUNK = 128; // the CPU's pass; the NPU's graph is not much slower for it than for the whole batch, and the wait at the end is short
+    const int chunk = std::min(CHUNK, n);
+    const size_t stride = size_t(chunk) * N_STREAM * N_EMBD;
+    const int left = (int) all.size() - pos - n;
     const bool capture = e.capture;
     e.capture = false; // the NPU keeps the features of the last tokens: its layers are the ones the drafter reads them from
-    for (int at = 0; at < n; at += Engine::MAX_ROWS) {
-        const int k = std::min(Engine::MAX_ROWS, n - at);
-        e.forward(all.data() + pos + at, k, 0, false, cpu_layers);
-        memcpy(flow.data() + size_t(at) * N_STREAM * N_EMBD, e.streams.p, size_t(k) * N_STREAM * N_EMBD * sizeof(float));
+    flow.resize(std::max(flow.size(), 2 * stride));
+    std::thread cpu;
+    auto prefix = [&](int at, int k) {
+        float* const to = flow.data() + size_t((at / CHUNK) & 1) * stride;
+        cpu = std::thread([&e, &all, to, pos, at, k, layers = cpu_layers] {
+            for (int r = 0; r < k; r += Engine::MAX_ROWS) {
+                const int m = std::min(Engine::MAX_ROWS, k - r);
+                e.forward(all.data() + pos + at + r, m, 0, false, layers);
+                memcpy(to + size_t(r) * N_STREAM * N_EMBD, e.streams.p, size_t(m) * N_STREAM * N_EMBD * sizeof(float));
+            }
+        });
+    };
+    prefix(0, std::min(CHUNK, n));
+    const bool trace = getenv("TRIDRAKE_TRACE") != nullptr;
+    for (int at = 0; at < n;) {
+        const int k = std::min(CHUNK, n - at), next = at + k;
+        const bool last = next == n;
+        const double t0 = now_ms();
+        cpu.join(); // the NPU takes this chunk from the streams the CPU has left
+        const double t1 = now_ms();
+        if (next < n) prefix(next, std::min(CHUNK, n - next));
+        LayerGraph::Batch b;
+        b.pos = pos + at;
+        b.n = k;
+        b.streams = flow.data() + size_t((at / CHUNK) & 1) * stride;
+        b.logits = last && !left ? 1 : 0;
+        const char* s = part->run(b, {feat, &logits, last ? features : 0});
+        if (trace) fprintf(stderr, "  chunk at %d, %d tokens: waited for the CPU %.0f ms, NPU %.0f ms\n", b.pos, k, t1 - t0, now_ms() - t1);
+        if (s) {
+            if (cpu.joinable()) cpu.join();
+            e.capture = capture;
+            return fail(s);
+        }
+        at = next;
     }
+    if (cpu.joinable()) cpu.join();
     e.capture = capture;
-    const int left = (int) all.size() - pos - n;
-    LayerGraph::Batch b;
-    b.pos = pos;
-    b.n = n;
-    b.streams = flow.data();
-    b.logits = left ? 0 : 1;
-    if (const char* s = part->run(b, {feat, &logits, features})) return fail(s);
     return true;
 }
 
