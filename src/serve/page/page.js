@@ -42,7 +42,7 @@ function toast(text, label, act) {
 
 // chat: {id, title, changed, system, search, messages}      search: the day on which web search was turned on for it, or nothing
 // message of the user: {role, text, pictures: [Blob], files: [{name, text}]}
-// message of the model: {role, text, thinking, steps, effort, seconds, tokens, used, read, speed, ending, problem, unfinished}
+// message of the model: {role, text, thinking, steps, effort, temperature, seconds, tokens, used, read, speed, ending, problem, unfinished}
 // steps: what it did before that text, each {text, thinking, seconds, calls: [{id, name, arguments, query, result, pages, problem}]}, see search_for()
 // a summary, which takes the place of all messages before it: {role, text, kept, before, after, used}, see compact()
 // used: tokens of the chat up to there, as TriDrake counted them (right after a summary: about)
@@ -307,7 +307,7 @@ async function work(chat, message, job) {
 }
 
 function answer(chat) {
-    const message = {role: 'assistant', text: '', thinking: '', effort: $('effort').value, unfinished: true};
+    const message = {role: 'assistant', text: '', thinking: '', effort: $('effort').value, temperature: $('temperature').value, unfinished: true};
     chat.messages.push(message);
     return work(chat, message, async run => {
         const past = chat.messages.length - 2, long = tokens_of(chat, past) - (chat.messages[last_summary(chat)]?.used ?? 0);
@@ -315,7 +315,7 @@ function answer(chat) {
         if (compacted) await compact(run);
         for (;;) {
             try {
-                await ask(run, message, await messages_of(chat), message.effort, tools_of(chat));
+                await ask(run, message, await messages_of(chat), message.effort, {...(message.temperature && {temperature: +message.temperature}), ...tools_of(chat)});
             } catch (e) { // the page can only guess how long a new message is; the server has counted
                 const [, have, room] = TOO_LONG.exec(e.message) ?? [];
                 if (compacted || !have || !automatic() || long - SUMMARY < have - room) throw e;
@@ -919,6 +919,7 @@ $('new').addEventListener('click', () => go(''));
 $('menu').addEventListener('click', () => $('side').classList.toggle('open'));
 $('log').addEventListener('click', () => $('side').classList.remove('open'));
 $('effort').addEventListener('change', () => localStorage.setItem('effort', $('effort').value));
+$('temperature').addEventListener('change', () => localStorage.setItem('temperature', $('temperature').value));
 $('web').addEventListener('click', () => {
     if (runs.has(place())) return toast('Stop the answer first.');
     if (searching() || localStorage.getItem('search-agreed')) return turn_search(!searching());
@@ -974,5 +975,6 @@ $('forget').addEventListener('click', async () => {
 
 await connect();
 $('effort').value = localStorage.getItem('effort') ?? server.effort;
+$('temperature').value = localStorage.getItem('temperature') ?? ''; // nothing: what TriDrake was started with
 await open_from_address();
 document.documentElement.dataset.ready = 'yes'; // for the tests

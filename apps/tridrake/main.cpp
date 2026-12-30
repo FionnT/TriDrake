@@ -52,7 +52,8 @@ Without a question it starts a conversation. In it:
   --effort <how much>  how much the model thinks first: off, low, high (default), xhigh
   --system <text>      a system message
   --max <tokens>       longest answer (default: until the model ends it)
-  --temp <t> --top-k <k> --top-p <p> --seed <n>   random choice of words (defaults 1.0, 20, 0.95); --greedy always takes the likeliest
+  --temp <t> --top-k <k> --top-p <p> --seed <n>   random choice of words (defaults 1.0, 20, 0.95); --greedy always takes the likeliest.
+                       --temperature is the same as --temp
   --both               read prompts on NPU and GPU together (default); if the GPU cannot be used, on the NPU alone
   --npu                on the NPU alone: faster below about 3,000 tokens, slower above, and the GPU stays free
   --gpu                on the GPU alone; the NPU is not used
@@ -70,7 +71,7 @@ Without a question it starts a conversation. In it:
   --model <file> --draft <file>   the model and the draft model, GGUF files; without the draft model it writes more slowly
   --mmproj <file>      the picture encoder, a file of its own
   --settings <file>    options from this file, not from tridrake.json next to tridrake.exe. An example:
-                       { "model": "C:/models/model.gguf", "draft": "C:/models/draft.gguf", "port": 8484, "mode": "quiet" }
+                       { "model": "C:/models/model.gguf", "draft": "C:/models/draft.gguf", "port": 8484, "mode": "quiet", "temperature": 0.7 }
 
 Answers go to standard output, everything else to standard error.
 )";
@@ -315,7 +316,7 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             o.system = value();
         else if (k == "--max")
             o.most = std::max(1, atoi(value().c_str()));
-        else if (k == "--temp")
+        else if (k == "--temp" || k == "--temperature")
             o.sampling.temperature = (float) atof(value().c_str());
         else if (k == "--top-k")
             o.sampling.top_k = atoi(value().c_str());

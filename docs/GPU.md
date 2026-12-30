@@ -93,7 +93,7 @@ Accuracy over 16,384 tokens of four texts, GPU writing in passes of seven: +0.00
 
 ## Writing
 
-`--mode quiet`, or `--write-gpu`, its older name, lets the GPU write. With drafts it is faster than the CPU engine on average (78 against 69 tokens/s over 12 questions on 27 December [M]), for less than half the power. It is an option because the GPU then needs all layers for itself, which leaves room for [only some on the NPU](#reading-with-the-npu-writing-on-the-gpu), and long texts take longer to read.
+`--mode quiet`, or `--write-gpu`, its older name, lets the GPU write. With drafts it is faster than the CPU engine on average (78 against 69 tokens/s over 12 questions with greedy choice on 27 December, 75 against 65 at the default temperature on 29 December [M]), for less than half the power. It is an option because the GPU then needs all layers for itself, which leaves room for [only some on the NPU](#reading-with-the-npu-writing-on-the-gpu), and long texts take longer to read.
 
 | Writing 256 tokens with drafts, each side in a run of its own [M] | CPU | GPU | Time per pass: CPU | GPU |
 |---|---:|---:|---:|---:|

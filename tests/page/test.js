@@ -441,6 +441,29 @@ async function use_page() {
     await say('echo instead /fast');
     q = sent();
     check('an edited message replaces what came after it', all('article').length === 2 && q.messages.length === 1 && q.messages[0].content === 'echo instead /fast' && q.reasoning_effort === 'none');
+
+    // the style is a temperature; without one the server's own counts
+    const style = value => {
+        $('temperature').value = value;
+        $('temperature').dispatchEvent(new win.Event('change'));
+    };
+    check('the default style sends no temperature', $('temperature').value === '' && !('temperature' in q), JSON.stringify(q).slice(0, 300));
+    style('0.3');
+    named('Edit').click();
+    await say('echo precisely /fast');
+    check('another style sends its temperature', sent().temperature === 0.3, sent().temperature);
+    await load(win.location.hash);
+    check('the style survives a reload', $('temperature').value === '0.3');
+    style('');
+    named('Edit').click();
+    await say('echo instead /fast');
+    check('back to the default style', !('temperature' in sent()));
+    for (const width of [360, 500, 700, 1200]) { // the buttons below the message stay inside its frame
+        frame.style.width = width + 'px';
+        await sleep(50);
+        const end = $('composer').getBoundingClientRect().right, last = Math.max(...all('.tools > *').map(e => e.getBoundingClientRect().right));
+        check(`the buttons fit into ${width} pixels`, last <= end, `${last} > ${end}`);
+    }
     named('Try again').click();
     await until('another answer', () => !idle());
     await until('the end of another answer', idle);

@@ -51,6 +51,12 @@
                 <option value="high">High</option>
                 <option value="xhigh">Highest</option>
             </select></label>
+            <label title="How freely the model chooses its words (temperature)">Style <select id="temperature">
+                <option value="">Default</option>
+                <option value="0.3">Precise</option>
+                <option value="0.7">Balanced</option>
+                <option value="1">Creative</option>
+            </select></label>
             <button type="button" id="web" aria-pressed="false" aria-label="Web search" title="Let the model search the web"><svg><use href="#icon-web"/></svg><span>Web search</span></button>
             <button type="button" id="context" hidden><span id="used"></span><progress id="full" aria-hidden="true"></progress></button>
             <button type="submit" id="send" class="round" aria-label="Send" disabled><svg><use href="#icon-send"/></svg></button>
