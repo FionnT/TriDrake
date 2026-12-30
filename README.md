@@ -12,7 +12,7 @@ The engine utilizes the three brains of the platform, NPU, GPU and CPU, together
 
 **Status: experimental.** It works and is tested on one laptop. The formats, commands and code will still change.
 
-**The download is a pre-release,** a version for testing: [Releases](https://github.com/kylezhu88/TriDrake/releases). Reports from other laptops are very welcome, see [Testers wanted](#testers-wanted).
+**Download:** [Releases](https://github.com/kylezhu88/TriDrake/releases). Reports from other laptops are very welcome, see [Testers wanted](#testers-wanted).
 
 If TriDrake is useful to you, please give it a star. Updates: [@KylezResearch on X](https://x.com/KylezResearch).
 

@@ -1,4 +1,4 @@
-**This is a pre-release, for testing.** It works on the one laptop that it was made on; how it does on others is what we want to find out. Once the models are there (step 2 below), please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
+**The first full release of TriDrake.** It is still experimental: so far it has run on two laptops of the same model. How it does on others is what we want to find out. Once the models are there (step 2 below), please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
 
 **Download** `tridrake-<version>-windows-arm64.zip` below, not "Source code", which contains no program.
 
@@ -14,7 +14,9 @@ TriDrake runs Qwen4-35B-A3B on Windows laptops with a Snapdragon X2: NPU and GPU
 
 Windows may warn about the program, because it has no paid signature. The checksum of the ZIP file is next to it.
 
-**Tested on** one laptop: Snapdragon X2 Elite Extreme X2E-94-100 with 48 GB.
+**Tested on** two laptops of the same model, with a Snapdragon X2 Elite Extreme X2E-94-100 and 48 GB; the second one ran v0.1.0-beta.1.
+
+**New since v0.1.0-beta.1:** the chat page has a *Style* setting (precise, balanced or creative), and `tridrake.json` also takes `"temperature"`, not only `"temp"`. The models are the same, so you do not have to download them again.
 
 **Testers wanted: Snapdragon X2 Elite with 64 GB of memory.** The program adapts to the cores and the memory that Windows reports, but nobody has run it there yet. After step 2, please start
 
