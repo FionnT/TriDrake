@@ -63,6 +63,8 @@ Without a question it starts a conversation. In it:
   --mode long-context  the CPU writes, for about twice the power, and long texts are read 1.2 to 1.5 times as fast. --write-cpu is the same.
                        This is the default for longer contexts, except on processors with 6 fast cores
   --npu-layers <n>     how many of the 40 layers the NPU reads, the GPU reads the others (default: 27, or what there is room for)
+  --allow-partial      a model that is a little too large for NPU and GPU together: the CPU reads the first layers itself, the NPU the others.
+                       Reading is then slower than with the whole model on the NPU, and faster than on the CPU alone. The CPU still writes
   --cpu                use only the CPU
   --no-drafts          write one token at a time
   --check              tests on this computer whether NPU and GPU compute correctly, and how fast, and prints a report without personal data.
@@ -328,6 +330,8 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             o.sampling.temperature = 0;
         else if (k == "--cpu")
             o.cpu = true;
+        else if (k == "--allow-partial" || k == "--alllow-partial")
+            o.host.allow_partial = true;
         else if (k == "--npu")
             o.npu = true;
         else if (k == "--gpu")

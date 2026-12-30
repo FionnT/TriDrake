@@ -88,6 +88,9 @@ public:
 
     virtual void lend_cache(Engine&) {}
 
+    // PartialReader works together with the engine: it reads the first layers of every batch itself. Host calls this once the engine is there.
+    virtual void engine_ready(Engine&) {}
+
     // Room for a text of so many tokens, if the cache can grow. false: there is none.
     virtual bool make_room(int /*tokens*/) { return true; }
 

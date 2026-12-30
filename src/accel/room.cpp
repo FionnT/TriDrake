@@ -126,6 +126,18 @@ int layers_to_keep(double left, const std::vector<double>& held, double more, do
     return n < WORTH_IT ? 0 : n;
 }
 
+// The first layers are the CPU's: it reads them, and the NPU has the others. Its working memory is the same as for the layers it would have had.
+int layers_for_cpu(double free, const std::vector<double>& weights, double cache, double more, int most) {
+    constexpr double OTHER = 0.5, RESERVE = 1; // as in layers_for_npu
+    free -= cache * (1 + GROWS) + WORKING + OTHER + RESERVE + more;
+    double held = std::accumulate(weights.begin(), weights.end(), 0.) + cache; // all layers on the NPU, as layers_for_npu counts them
+    for (int k = 1; k <= most; ++k) {
+        held -= weights[k - 1] + cache / N_LAYER;
+        if (held <= free) return k;
+    }
+    return 0;
+}
+
 // ms, measured with Tiiny's version
 constexpr double SHORTER = 600, GROW = 400; // another size of the cache
 constexpr double TAKE = 1300,

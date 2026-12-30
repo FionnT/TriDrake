@@ -7,8 +7,8 @@ namespace tridrake {
 
 class NpuPart : public Part {
 public:
-    // owner: the GPU, if it holds these layers too
-    explicit NpuPart(int to = N_LAYER, const Part* owner = nullptr) : Part("NPU", 0, to, 0, owner) {}
+    // owner: the GPU, if it holds these layers too. from: the layers before that the CPU reads itself (PartialReader)
+    explicit NpuPart(int to = N_LAYER, const Part* owner = nullptr, int from = 0) : Part("NPU", from, to, from, owner) {}
 
 private:
     // Longer contexts keep their keys and values outside the NPU's address window. Short texts read quicker inside it.

@@ -365,17 +365,17 @@ int Model::share_layer(int l, const std::map<std::string, TilesAt>& at) {
     return bad;
 }
 
-bool Model::share(const std::map<std::string, TilesAt>& at) {
+bool Model::share(const std::map<std::string, TilesAt>& at, int from, int to) {
     int bad = 0;
-    for (int l = 0; l < N_LAYER; ++l) bad += share_layer(l, at);
+    for (int l = from; l < to; ++l) bad += share_layer(l, at);
     if (bad) {
         fprintf(stderr, "%d sample tiles of the experts differ from the file\n", bad);
-        for (auto& y : L) y.gate_tiles = y.up_tiles = y.down_tiles = {};
+        for (int l = from; l < to; ++l) L[l].gate_tiles = L[l].up_tiles = L[l].down_tiles = {};
     }
     return !bad;
 }
 
-void Model::tile_here() {
+void Model::tile_here(int from, int to) {
     std::map<std::string, TilesAt> at;
 
     struct W {
@@ -385,7 +385,7 @@ void Model::tile_here() {
     };
 
     std::vector<W> w;
-    for (int l = 0; l < N_LAYER; ++l) {
+    for (int l = from; l < to; ++l) {
         Layer& y = L[l];
         const std::string b = "blk." + std::to_string(l) + ".ffn_";
 
@@ -428,7 +428,7 @@ void Model::tile_here() {
             }
         });
     for (auto& t : th) t.join();
-    share(at);
+    share(at, from, to);
 }
 
 ggml_type Model::tiles_of(const ggml_tensor* t, bool expert) const {
