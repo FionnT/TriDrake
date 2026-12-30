@@ -16,7 +16,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 
 ## Known problems
 
-- **Tested on one laptop only,** a Snapdragon X2 Elite Extreme X2E-94-100 with 48 GB, and only with the charger connected.
+- **Tested on two laptops of the same model only,** with a Snapdragon X2 Elite Extreme X2E-94-100 and 48 GB. On battery it is slower; how much has not been measured.
 - **Memory that NPU and GPU share counts twice** towards Windows' limit. In the quiet mode the NPU therefore usually gets 19 instead of 27 layers, and reading is slower. A limit of 38 GiB would be enough for all 27 [E].
 - **A stuck NPU needs a restart of Windows.** It can happen if TriDrake's second process is ended by force ([ARCHITECTURE.md](ARCHITECTURE.md#two-processes)). TriDrake then goes on without the NPU.
 - **Windows crashed once during development,** ten seconds after a start, with stop code 0x4E. The crash report shows a Windows call that brings pages of a file into memory ahead of time. TriDrake no longer uses it. In 60 starts in a row after that, and in all tests since, it has not happened again. That makes it likely, not certain, that this call was involved.
@@ -30,6 +30,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 - **More layers for the NPU in the quiet mode,** if Windows or the driver stops counting shared memory twice.
 - **A faster start.** Most of the wait is the driver taking over the memory.
 - **Pictures:** faster encoding, and room for the encoder when graphics memory is short.
+- **PDF and Word files on the chat page,** opened on the laptop itself, without sending them anywhere. Today it takes pictures and text files.
 - **Measurements on battery.**
 
 ## Ideas for later
