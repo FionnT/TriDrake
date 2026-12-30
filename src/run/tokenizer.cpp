@@ -1,12 +1,20 @@
 #include "run/tokenizer.h"
+#include "base/windows.h"
 #include "llama.h"
 #include "npu/device.h"
 #include <cstdio>
+#include <delayimp.h>
 
 namespace tridrake {
 
 bool Tokenizer::open(const std::string& model_file) {
     npu_settings(); // the NPU library may be loaded along with llama.dll
+    // llama.dll and ggml.dll are loaded on first use (/DELAYLOAD). On Arm64 the code that does that on the first call to a function of theirs
+    // does not keep x8, the register in which a caller hands over the memory for a struct that is returned by value: the first call to
+    // llama_model_default_params() would write through a null pointer. Loading them here, before any such call, avoids it. If a file is
+    // missing, the hook in main() says so and ends the program.
+    for (const char* dll : {"llama.dll", "ggml.dll"})
+        if (FAILED(__HrLoadAllImportsForDll(dll))) return false;
     llama_log_set(
         [](ggml_log_level l, const char* s, void*) {
             if (l >= GGML_LOG_LEVEL_ERROR) fputs(s, stderr);
