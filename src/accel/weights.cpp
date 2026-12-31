@@ -259,6 +259,18 @@ void DeviceWeights::give_back(int from, int to) {
     std::erase_if(parts, goes);
 }
 
+double DeviceWeights::widened_gb(const Model& M) {
+    double bytes = 0;
+    for (int l = 0; l < N_LAYER; ++l)
+        for (const std::string& name : names_of(M, l)) {
+            const ggml_tensor* t = M.tensor(name).first;
+            if (!four_bits(t->type) || !must_widen(M, name)) continue;
+            bytes += double(ggml_nelements(t)) *
+                     (ggml_row_size(GGML_TYPE_Q8_0, 32) / 32. - tile_bytes(M.tiles_of(t, false)) / 1024.);
+        }
+    return bytes / 1e9;
+}
+
 std::pair<const uint8_t*, size_t> DeviceWeights::memory(int layer) const {
     for (const Part& p : parts)
         if (p.layer == layer)

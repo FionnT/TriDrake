@@ -16,7 +16,7 @@ Windows may warn about the program, because it has no paid signature. The checks
 
 **Tested on** two laptops of the same model, with a Snapdragon X2 Elite Extreme X2E-94-100 and 48 GB; the second one ran v0.1.0-beta.1.
 
-**New since v0.2.0:** the chat page has TriDrake's logo and its colors, and less stands below the message. The context counter is at the top right now, and the globe turns web search on. *Style* is in the settings, which open with the gear at the bottom left. The engine is the same.
+**New since v0.2.0:** the chat page has TriDrake's logo and its colors, and less stands below the message. The context counter is at the top right now, and the globe turns web search on. *Style* is in the settings, which open with the gear at the bottom left. Model files that mix 4-bit and 8-bit matrices could get too little graphics memory: they were read slowly, and the GPU stopped writing. That is fixed. With the recommended models, the engine works as before.
 
 **Updating:** the models are the same, so you do not have to download them again. Copy `tridrake.json` from the old folder into the new one, and leave the models where they are.
 
