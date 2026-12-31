@@ -186,6 +186,29 @@ TEST(converted_rows_keep_their_values) {
         }
 }
 
+// Hyper-connections have 8 bits. Numbers from -8 to 7 are exact there too, but the NPU's library rounds them once more (model/formats.cpp).
+TEST(small_numbers_are_spread_over_all_eight_bits) {
+    auto widened = [](float scale, int first) { // 32 numbers of 4 bits, `first` and then one more each time, up to 7
+        uint8_t in[18], out[34];
+        const f16 s = (f16) scale;
+        memcpy(in, &s, 2);
+        auto number = [&](int i) {
+            return first + i % (8 - first);
+        };
+        for (int i = 0; i < 16; ++i) in[2 + i] = uint8_t((number(i) + 8) | (number(i + 16) + 8) << 4);
+        convert_rows(GGML_TYPE_Q4_0, in, GGML_TYPE_Q8_0, out, 1, 32);
+        f16 to;
+        memcpy(&to, out, 2);
+        for (int i = 0; i < 32; ++i) CHECK((float) to * (int8_t) out[2 + i] == (float) s * number(i));
+        return int((float) s / (float) to);
+    };
+    CHECK(widened(0.01f, -8) == 16);
+    CHECK(widened(-0.01f, -8) == 16);
+    CHECK(widened(0.01f, 6) == 16);
+    CHECK(widened(0x1p-24f, -8) == 1); // there is no smaller scale
+    CHECK(widened(0x1p-22f, -8) == 4);
+}
+
 TEST(formats_without_a_way_to_floats_are_refused) {
     for (ggml_type type : ALL) CHECK(supported(type));
     for (ggml_type type :
