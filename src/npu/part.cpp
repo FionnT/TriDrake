@@ -19,7 +19,11 @@ int NpuPart::fresh_rows(int rows) {
 }
 
 std::unique_ptr<LayerGraph> NpuPart::make_graph() {
-    auto made = std::make_unique<NpuGraph>(backend, weights, state);
+    return make_npu_graph(NpuGraph::MAX_TOKENS);
+}
+
+std::unique_ptr<LayerGraph> NpuPart::make_npu_graph(int max_tokens) {
+    auto made = std::make_unique<NpuGraph>(backend, weights, state, max_tokens);
     npu = made.get();
     npu->gather_from = env_int("TRIDRAKE_GATHER", npu->gather_from);
     return made;
@@ -29,8 +33,8 @@ std::unique_ptr<LayerGraph> NpuPart::make_graph() {
 const char* NpuPart::take_working_memory() {
     Session::Use use(*session);
     size_t working = 0;
-    if (const char* s = npu->measure(working)) return s;
-    buffers = state.bytes + working;
+    if (const char* s = measure(working)) return s;
+    buffers = state.bytes + working + beside();
     if (buffers > NPU_WINDOW) return "the context is too long for the NPU's address window";
     return npu->reserve();
 }

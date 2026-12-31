@@ -25,11 +25,11 @@ set(C "${TRIDRAKE_LLAMA_CONFIG}")
 add_library(tridrake_core STATIC
     src/base/cores.cpp src/base/file_pieces.cpp src/base/leave.cpp
     src/model/weights.cpp src/model/formats.cpp src/model/ngram.cpp src/model/pictures.cpp
-    src/cpu/engine.cpp src/cpu/streams.cpp src/cpu/deltanet.cpp src/cpu/attention.cpp src/cpu/experts.cpp src/cpu/ngram.cpp
+    src/cpu/engine.cpp src/cpu/streams.cpp src/cpu/deltanet.cpp src/cpu/attention.cpp src/cpu/experts.cpp src/cpu/expert_batch.cpp src/cpu/ngram.cpp
     src/draft/drafter.cpp src/draft/copies.cpp
     src/accel/session.cpp src/accel/room.cpp src/accel/lend.cpp src/accel/weights.cpp src/accel/state.cpp src/accel/graph.cpp src/accel/reader.cpp src/accel/part.cpp
     src/accel/graph_reader.cpp
-    src/npu/device.cpp src/npu/borrow.cpp src/npu/picks.cpp src/npu/graph.cpp src/npu/part.cpp src/npu/llama_reader.cpp src/npu/llama_handover.cpp
+    src/npu/device.cpp src/npu/borrow.cpp src/npu/picks.cpp src/npu/graph.cpp src/npu/part.cpp src/npu/split_part.cpp src/npu/llama_reader.cpp src/npu/llama_handover.cpp
     src/gpu/device.cpp src/gpu/part.cpp src/gpu/cl.cpp src/gpu/compiled.cpp src/gpu/programs.cpp src/gpu/steps.cpp src/gpu/drafts.cpp src/gpu/writer.cpp
     src/picture/image.cpp src/picture/encoder.cpp src/picture/eyes.cpp
     src/run/place.cpp src/run/shelf.cpp src/run/prompt_reader.cpp src/run/generate.cpp src/run/host.cpp

@@ -1,6 +1,7 @@
 """Starts the server with the real model and talks to it like a chat program and like a coding tool. Python's standard library is enough.
-usage: check.py <tridrake.exe> cpu|npu|gpu|both|write|save|long|sdk <log file> [parts, such as openai_tools] [--package]      scripts/test.ps1 -Server sets the paths and guards the memory
+usage: check.py <tridrake.exe> cpu|npu|split|gpu|both|write|save|long|sdk <log file> [parts, such as openai_tools] [--package]      scripts/test.ps1 -Server sets the paths and guards the memory
 save: as TriDrake starts without options, NPU and GPU read and the GPU writes, which takes the least power. both: the same, but the CPU writes
+split: with --npu-cpu, the CPU computes the experts for the NPU, as on a computer with 32 GB
 npu: without options and without the GPU library in the path, so that the NPU has to read alone. gpu, write: without the NPU, the CPU or the GPU writes
 long: like save, with texts so long that layers change hands between GPU and NPU, see long_texts.py
 sdk: the official packages on the CPU, see sdk.py. As from another machine: with a key, at an address that is not 127.0.0.1 (but reaches no further)
@@ -55,7 +56,7 @@ def chat(messages, **more):
     return j['choices'][0]['message'], j['usage'], j['usage']['prompt_tokens_details']['cached_tokens'], j['choices'][0]['finish_reason']
 
 
-READERS = {'npu': 'NPU', 'gpu': 'GPU', 'both': 'NPU and GPU', 'write': 'GPU', 'save': 'NPU and GPU', 'long': 'NPU and GPU'}
+READERS = {'npu': 'NPU', 'split': 'NPU and CPU', 'gpu': 'GPU', 'both': 'NPU and GPU', 'write': 'GPU', 'save': 'NPU and GPU', 'long': 'NPU and GPU'}
 
 
 def user(text): return {'role': 'user', 'content': text}
@@ -339,7 +340,7 @@ def large_picture():
         t = time.time()
         b, _, known, _ = chat(talk + [a, user('Which color is at the bottom right? One word.')])
         check('a second question about it', order[3] in b['content'].lower() and known == u['prompt_tokens'] + u['completion_tokens'], f"{b['content']!r}, {known} known, {time.time() - t:.1f} s")
-    where = 'NPU' if SET == 'npu' else 'GPU'
+    where = 'NPU' if SET in ('npu', 'split') else 'GPU'
     check('encoded on the ' + where, said()[len(before):].count('1 picture encoded on the ' + where) == 2)
 
 
@@ -371,7 +372,7 @@ def long_text():
 
 def libraries(wait):
     """what the running server has really loaded, and whether it comes from the package. wait: seconds that NPU and GPU have to begin"""
-    need = ['ggml-opencl.dll'] * (SET in ('gpu', 'both', 'write', 'save', 'long')) + ['ggml-hexagon.dll'] * (SET in ('npu', 'both', 'save', 'long'))
+    need = ['ggml-opencl.dll'] * (SET in ('gpu', 'both', 'write', 'save', 'long')) + ['ggml-hexagon.dll'] * (SET in ('npu', 'split', 'both', 'save', 'long'))
     shell = os.path.join(os.environ['SystemRoot'], 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe')
     env = {k: v for k, v in os.environ.items() if k.upper() != 'PSMODULEPATH'}  # that of PowerShell 7 would confuse it
     r = subprocess.run([shell, '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', os.path.join(HERE, '..', 'package', 'loaded.ps1'), '-Id', str(server.pid), '-Package', os.path.dirname(EXE),
@@ -395,7 +396,7 @@ if SET == 'long':
     long_texts.said = lambda: open(LOG, encoding='utf-8', errors='replace').read()
     long_texts.chat, long_texts.check, long_texts.leave_after, long_texts.pages, long_texts.user = chat, check, leave_after, pages, user
 with open(LOG, 'wb') as log:
-    args = [EXE, '--serve', '--port', str(PORT)] + (['--host', HOST, '--api-key', KEY] if KEY else []) + ([] if SET == 'npu' else ['--mode', 'long-context'] if SET == 'both' else ['--gpu', '--mode', 'long-context'] if SET == 'gpu' else ['--gpu', '--mode', 'quiet'] if SET == 'write' else [] if SET in ('save', 'long') else ['--cpu', '--ctx', '32768'])
+    args = [EXE, '--serve', '--port', str(PORT)] + (['--host', HOST, '--api-key', KEY] if KEY else []) + ([] if SET == 'npu' else ['--npu-cpu'] if SET == 'split' else ['--mode', 'long-context'] if SET == 'both' else ['--gpu', '--mode', 'long-context'] if SET == 'gpu' else ['--gpu', '--mode', 'quiet'] if SET == 'write' else [] if SET in ('save', 'long') else ['--cpu', '--ctx', '32768'])
     more = {'TRIDRAKE_ROWS': '4096', 'TRIDRAKE_TRACE': '1'} if SET == 'save' else {'TRIDRAKE_TRACE': '1'} if SET == 'long' else {}  # the cache begins that small and has to grow on the way
     server = subprocess.Popen(args, env={**os.environ, **more}, stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:

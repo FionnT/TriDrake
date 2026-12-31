@@ -204,6 +204,7 @@ const char* DeviceWeights::load(const Model& M, const Device& device, const std:
 const char* DeviceWeights::load(const Model& M, const Device& device, int from, int to, bool head, int lent) {
     for (int l = from; l < to; ++l) {
         std::vector<std::string> names = names_of(M, l);
+        if (!routed) std::erase_if(names, [](const std::string& name) { return ends_with(name, "_exps.weight"); });
         const auto rest = std::stable_partition(names.begin(), names.end(), [&](const std::string& name) {
             return l < lent && (ends_with(name, "_exps.weight") ||
                                 (four_bits(M.tensor(name).first->type) && !(device.alike && must_widen(M, name))));

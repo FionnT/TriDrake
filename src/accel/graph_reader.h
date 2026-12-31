@@ -32,6 +32,10 @@ public:
     void close() override;
     bool give(Engine& e, Drafter* d) override;
 
+    void compute_on(Engine& e) override {
+        for (auto& p : parts) p->compute_on(e);
+    }
+
     bool lends_cache() const override;
     void lend_cache(Engine& e) override;
     bool make_room(int tokens) override;
@@ -86,7 +90,9 @@ private:
     void bring_up();
     DeviceState& state_of(int layer) const;
 
-    const DeviceState& cache_of(int sparse) const { return state_of(4 * sparse + 3); } // keys and values of a sparse layer
+    const DeviceState& cache_of(int sparse) const {
+        return state_of(4 * sparse + 3);
+    } // keys and values of a sparse layer
 
     void hand_over(Engine& e);
     void attach(Engine& e); // to the cache where it is now
@@ -94,7 +100,7 @@ private:
     int layers_at(int rows) const; // that the NPU can have then; -1: there is no room for so many rows
     bool resize(int rows, int npu_layers);
     const char* move(int rows, int npu_layers);
-    double cache_gib(int rows) const;                    // keys and values of all layers
+    double cache_gib(int rows) const;             // keys and values of all layers
     std::vector<Step> steps_from(int rows) const; // the sizes that the cache can have before it is so long
     Layout layout_for(int read, int tokens) const;
     bool finish_behind(); // the second processor's batches

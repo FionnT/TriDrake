@@ -27,7 +27,9 @@ bool GraphReader::open(const char*, int ctx, Model& M) {
         leave_if_asked("opening");
     }
     load_ms = now_ms() - t;
-    if (!M.share(experts)) return fail("the experts in its memory are not laid out as expected");
+    if (experts.empty()) M.tile_here(); // the CPU computes with them alone, see npu/split_part.h
+    if (experts.empty() ? !M.L[0].gate_tiles : !M.share(experts))
+        return fail("the experts in its memory are not laid out as expected");
     set_out();
     start_up([this] { bring_up(); });
     engine_works(false);

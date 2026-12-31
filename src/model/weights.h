@@ -94,7 +94,8 @@ struct Model {
     };
 
     bool share(const std::map<std::string, TilesAt>& at);
-    int share_layer(int layer, const std::map<std::string, TilesAt>& at); // only one. Returns how many samples are wrong
+    int share_layer(int layer,
+                    const std::map<std::string, TilesAt>& at); // only one. Returns how many samples are wrong
     // Matrices of 4 bits outside the experts: some have a minimum. Then all become tiles with one, because the GPU's programs take one form.
     bool minimums = false;
     bool eight_bits = false; // some of those matrices have 8 bits
@@ -102,7 +103,7 @@ struct Model {
     bool rows_will_do() const; // the CPU can compute with the experts as they are in the file
     void tile_here();          // without NPU and GPU: build the same tiles in ordinary memory from the file
     // what the NPU and GPU need for the weights of these layers, the experts as tiles; with the last layer for the output head too
-    double shared_gb(int from = 0, int to = N_LAYER) const;
+    double shared_gb(int from = 0, int to = N_LAYER, bool experts = true) const;
     std::string rounded() const;    // formats of experts that no tile holds exactly, for a message; usually none
     void warm();                    // bring every weight a token can touch into RAM, except the n-gram table
     std::string text(int id) const; // a token's bytes

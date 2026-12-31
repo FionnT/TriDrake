@@ -21,8 +21,9 @@ struct HostOptions {
     int qos = 1;            // 1 full speed, 2 efficient clock
     int spin = 400000;      // tries before a waiting thread sleeps: about 1 ms. Waking it takes longer than most waits
 
-    // who reads prompts, apart from the CPU. Both: the NPU the first layers, the GPU the rest, side by side
-    enum Read { CPU_ONLY, ON_NPU, ON_GPU, ON_BOTH } read = CPU_ONLY;
+    // who reads prompts, apart from the CPU. Both: the NPU the first layers, the GPU the rest, side by side. On NPU and CPU: the CPU computes the routed
+    // experts and the NPU everything else, for computers where NPU and GPU cannot use enough memory for the whole model
+    enum Read { CPU_ONLY, ON_NPU, ON_GPU, ON_BOTH, ON_NPU_AND_CPU } read = CPU_ONLY;
 
     // With ON_GPU or ON_BOTH: the GPU writes too, so it holds all layers. The NPU then reads as many as there is room for.
     bool gpu_writes = false;

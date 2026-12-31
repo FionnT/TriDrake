@@ -6,11 +6,11 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
 if (-not $Exe) { $Exe = "$TriDrakeRoot\build\tridrake-lab.exe" }
 if (-not $Log) { $Log = "$TriDrakeRoot\out\lab.txt" }
-$dlls = Set-TriDrake -Npu:($Npu -or ($Job.Count -and $Job[0] -in 'npu', 'both', 'npuread')) -Gpu:($Gpu -or ($Job.Count -and $Job[0] -in 'gpu', 'gpulayers', 'recurrence', 'both'))
+$dlls = Set-TriDrake -Npu:($Npu -or ($Job.Count -and $Job[0] -in 'npu', 'both', 'split', 'npuread')) -Gpu:($Gpu -or ($Job.Count -and $Job[0] -in 'gpu', 'gpulayers', 'recurrence', 'both'))
 if ($Model) { $env:TRIDRAKE_MODEL = (Resolve-Path $Model).Path }
 if ($Ref) { $env:TRIDRAKE_REF = (Resolve-Path $Ref).Path }
 $battery = (Get-CimInstance Win32_Battery).BatteryStatus -eq 1
 # starting takes the NPU a minute and ending half of one; a program stopped in that time can leave the NPU unusable for minutes
-if ($Job.Count -and $Job[0] -in 'npu', 'both') { $MaxSec = [math]::Max($MaxSec, 180) + 90 }
+if ($Job.Count -and $Job[0] -in 'npu', 'both', 'split') { $MaxSec = [math]::Max($MaxSec, 180) + 90 }
 $need = if ($Job.Count) { $MinRam } else { 0 }
 & "$PSScriptRoot\guard.ps1" -Name "lab $Name $($Job -join ' ') battery=$battery $(Get-Date -Format s)" -Log $Log -Exe $Exe -ArgList $Job -Path $dlls -MinRam $need -MaxSec $MaxSec

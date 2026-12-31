@@ -453,7 +453,7 @@ std::string Model::rounded() const {
     return s;
 }
 
-double Model::shared_gb(int from, int to) const {
+double Model::shared_gb(int from, int to, bool experts) const {
     double bytes = 0;
     for (const auto& [name, at] : where) {
         if (!always_used(name)) continue;
@@ -462,6 +462,7 @@ double Model::shared_gb(int from, int to) const {
         const ggml_tensor* t = tensor(name).first;
         const bool expert = name.find("_exps.") != std::string::npos,
                    tiles = expert || t->type == GGML_TYPE_Q4_0 || t->type == GGML_TYPE_Q4_1;
+        if (expert && !experts) continue;
         bytes += tiles ? double(ggml_nelements(t)) / 1024 * tile_bytes(tiles_of(t, expert)) : double(ggml_nbytes(t));
     }
     return bytes / 1e9;

@@ -196,6 +196,29 @@ Tested on 24 December with the unchanged program: v0.14.0 is built from llama.cp
 
 **In use since 25 December,** after all tests, texts of [261,000 tokens](#accuracy-up-to-261000-tokens-m) and `needle512k`: 502,892 tokens in 865 s, 581 tokens/s, all three codes right, writing 28.5 tokens/s, at least 6 GiB of RAM free. On 22 December, with v0.13.0 and an older version of our graph, it had taken 1,118 s. The library is built from a newer llama.cpp than our own programs, but both agree on the data structures they share. The double counting of memory that NPU and GPU share ([GPU.md](GPU.md#memory-shared-with-the-npu)) comes from the drivers or Windows, not from this library, and is the same.
 
+## The experts on the CPU, for computers with 32 GB [M]
+
+Windows lets NPU and GPU use 15.8 GiB of 32, too little for the whole model. But 92% of it are the routed experts, and a CPU can compute those if many tokens share a batch. So with `--npu-cpu` they lie in ordinary memory and the CPU computes them, and the NPU does everything else in all 40 layers. It needs 1.5 GiB of weights for that. TriDrake chooses this by itself if the model does not fit. The CPU writes then, as with `--npu`. The idea comes from [ToRc](https://github.com/Rendeverance/ToRc).
+
+- **Two pieces by turns.** A batch of up to 1,024 tokens goes through the layers in two halves: while the CPU computes the experts of one, the NPU is at work on the other. The second always follows the first, whose keys, values and state it needs (`src/npu/split_part.h`).
+- **512 tokens at once** cost the CPU a third less per token than a pass of 32, because more tokens share an expert's weights in the cache (`src/cpu/expert_batch.h`).
+- **Memory between the layers:** streams, inputs and sums of the experts lie where both see them, so nothing is copied from one to the other.
+
+Measured on an X2E-94-100 with 48 GB and Tiiny's version, plugged in, with the memory limit of a computer with 32 GB (`TRIDRAKE_TEST_LIMIT=15.8`):
+
+| | NPU and CPU | CPU alone |
+|---|---:|---:|
+| 4,096 tokens (`--check`) | 857 tokens/s | 133 |
+| 8,645 tokens, twelve times in a row | 792 | |
+| 33,489 tokens | 755 | |
+| 63,068 tokens | 686 | |
+| Perplexity against a CPU read, 15,600 tokens after 12 texts of 1,024 | -0.10 ± 0.88% | |
+| The same after 32,000 tokens, 899 tokens | -0.44 ± 0.85% | |
+
+- **The CPU sets the pace.** The NPU waits about half of the time. The first batches reach 1,100 tokens/s, then the fast cores get warm and slow down from about 4 to 3 GHz.
+- **It is not quiet:** the chip takes 35 to 43 W while it reads long texts, against 8 to 11 W when the NPU reads alone.
+- **The same bits every time,** in twelve reads of the same text.
+
 ## What it costs to give the NPU memory [M]
 
 Measured on 24 December by replacing the driver calls of GenieX's library inside our process with measured ones.

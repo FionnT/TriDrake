@@ -65,6 +65,10 @@ public:
     // copy the state into the engine (and the draft features into the drafter)
     virtual bool give(Engine& e, Drafter* d) = 0;
 
+    // The engine whose threads compute the experts, if this reader leaves those to the CPU (npu/split_part.h). It is not computing during a read
+    // anyway. Before the first read
+    virtual void compute_on(Engine&) {}
+
     // The other way round: go on from the engine's state, whoever has read or written its tokens. The engine keeps its state, so if the
     // read that follows fails, it can go on itself. Only our own graph can do this.
     virtual bool takes() const { return false; }

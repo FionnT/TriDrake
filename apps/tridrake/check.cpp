@@ -110,6 +110,7 @@ std::vector<double> surprises(Engine& e, Writer& w, const std::vector<int>& t, i
 int devices(HostOptions::Read read) {
     switch (read) {
     case HostOptions::ON_NPU:
+    case HostOptions::ON_NPU_AND_CPU:
         return Findings::NPU;
     case HostOptions::ON_GPU:
         return Findings::GPU;

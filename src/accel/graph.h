@@ -41,6 +41,44 @@ public:
 
     // Returns an error text, or nullptr. The state is changed even if the last operators fail.
     const char* run(const Batch& b);
+
+    // Tokens on their way through all layers one at a time, for a reader whose routed experts are computed elsewhere (npu/split_part.h). Between two
+    // layers they wait in memory that the device and the CPU both see.
+    struct Piece {
+        ~Piece() { release(); }
+
+        void release();
+        const char* allocate(ggml_backend_t device, int most); // tokens; returns an error text, or nullptr
+        static size_t bytes(int most);
+
+        // [n][N_EMBD] each: what the experts of the last layer read, and where their weighted sums must be before the next one
+        const float* mixed() const { return at(MIXED); }
+
+        float* routed() { return at(ROUTED); }
+
+        Batch b;       // from, to, streams, out and taps mean nothing here
+        int layer = 0; // the next one. N_LAYER: only the output head is left
+        int rows = 0;  // so many tokens need experts of the last layer. 0 after the last one if nobody wants logits
+        std::vector<int> ids; // [rows][N_ACTIVE], and their weights
+        std::vector<float> share;
+
+    private:
+        friend class LayerGraph;
+
+        enum Place { STREAMS, INJECT, SHARED, MIXED, ROUTED, PLACES };
+
+        static constexpr int WIDTH[PLACES] = {N_EMBD * N_STREAM, N_STREAM, N_EMBD, N_EMBD, N_EMBD};
+        static size_t offset(int place, int most);
+        float* at(Place p) const;
+        ggml_tensor* tensor(ggml_context* c, Place p, int rows); // as part of a graph
+
+        int most = 0;
+        ggml_backend_buffer_t memory = nullptr;
+        ggml_tensor* all = nullptr; // of `memory`, in the graph being built
+    };
+
+    // the next layer, up to its routed experts, after those of the layer before. Errors as with run()
+    const char* advance(Piece& p);
     // results of the last run: [logits][N_VOCAB]; tokens [first, first + rows) of the k-th set of features
     void logits(float* out) const;
     void features(int k, int first, int rows, float* out) const;
@@ -50,7 +88,8 @@ public:
     // The most working memory that any batch can need, without giving the device any work: how large it is, and to take it now. It holds a
     // little more than the largest batches ask for, because a smaller batch can fill it less neatly. Memory that has to grow during a read
     // costs the NPU a second, and the GPU 50 ms in almost every batch, because the mask grows with the text.
-    virtual const char* measure(size_t& size);
+    // apart: for advance() with this piece, not for run()
+    virtual const char* measure(size_t& size, Piece* apart = nullptr);
     const char* reserve();
 
     virtual size_t working_bytes() const { return memory ? ggml_gallocr_get_buffer_size(memory, 0) : 0; }
@@ -147,6 +186,10 @@ protected:
     std::string err;
 
 private:
+    const char* start(const Batch& b); // an empty graph for these tokens
+    ggml_tensor* spread(const float* embedding);
+    // Layer l up to its experts. x: the streams. last: only the tokens with logits go on, and `n` is their number then. false: none do
+    bool mixer(ggml_tensor*& x, const Batch& b, int l, bool last);
     Mix mix(ggml_tensor* streams, const char* part, int l);
     ggml_tensor* combine(ggml_tensor* streams, ggml_tensor* out, ggml_tensor* inject);
     ggml_tensor* ngram_layer(ggml_tensor* streams, ggml_tensor* rows);
@@ -156,6 +199,9 @@ private:
     ggml_tensor* head(ggml_tensor* streams);
     ggml_tensor* last_rows(ggml_tensor* t, ggml_tensor* rows, bool streams);
     ggml_tensor* experts(ggml_tensor* x, int l);
+    std::pair<ggml_tensor*, ggml_tensor*> route(ggml_tensor* x,
+                                                int l); // [N_ACTIVE, n] experts, [1, N_ACTIVE, n] weights
+    ggml_tensor* shared_expert(ggml_tensor* x, int l);  // the one that every token uses
     // the last `history` tokens and those of x, tokens first, for a causal convolution; the state moves on
     ggml_tensor* with_history(ggml_tensor* x, ggml_tensor* history);
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <tuple>
 
 namespace tridrake {
 
@@ -318,14 +319,17 @@ ggml_tensor* LayerGraph::attend(ggml_tensor* queries, ggml_tensor* mask, int l, 
 
 // ---- experts
 
-ggml_tensor* LayerGraph::experts(ggml_tensor* x, int l) {
+std::pair<ggml_tensor*, ggml_tensor*> LayerGraph::route(ggml_tensor* x, int l) {
     ggml_tensor* p = ggml_soft_max(c, ggml_mul_mat(c, weight(l, "ffn_gate_inp.weight"), x));
     ggml_tensor* ids = ggml_argsort_top_k(c, p, N_ACTIVE);
     ggml_tensor* share = ggml_get_rows(c, ggml_reshape_3d(c, p, 1, N_EXPERT, n), ids); // [1, N_ACTIVE, n]
     share = ggml_reshape_2d(c, share, N_ACTIVE, n);
     share = ggml_div(c, share, ggml_clamp(c, ggml_sum_rows(c, share), 6.103515625e-5f, INFINITY));
-    share = add(ggml_reshape_3d(c, share, 1, N_ACTIVE, n));
+    return {ids, add(ggml_reshape_3d(c, share, 1, N_ACTIVE, n))};
+}
 
+ggml_tensor* LayerGraph::experts(ggml_tensor* x, int l) {
+    const auto [ids, share] = route(x, l);
     ggml_tensor* in = ggml_reshape_3d(c, x, N_EMBD, 1, n);
     ggml_tensor* up = add(ggml_mul_mat_id(c, weight(l, "ffn_up_exps.weight"), in, ids));
     ggml_tensor* gate = add(ggml_mul_mat_id(c, weight(l, "ffn_gate_exps.weight"), in, ids));
@@ -337,12 +341,14 @@ ggml_tensor* LayerGraph::experts(ggml_tensor* x, int l) {
         sum = sum ? add(ggml_add(c, sum, t)) : t;
     }
 
-    // the expert that every token uses, with a weight of its own
+    return keep(ggml_add(c, sum, shared_expert(x, l)), "ffn_out", l);
+}
+
+ggml_tensor* LayerGraph::shared_expert(ggml_tensor* x, int l) {
     ggml_tensor* up1 = add(ggml_mul_mat(c, weight(l, "ffn_up_shexp.weight"), x));
     ggml_tensor* gate1 = add(ggml_mul_mat(c, weight(l, "ffn_gate_shexp.weight"), x));
     ggml_tensor* one = ggml_mul_mat(c, weight(l, "ffn_down_shexp.weight"), ggml_swiglu_split(c, gate1, up1));
-    one = ggml_mul(c, one, ggml_sigmoid(c, ggml_mul_mat(c, weight(l, "ffn_gate_inp_shexp.weight"), x)));
-    return keep(ggml_add(c, sum, one), "ffn_out", l);
+    return ggml_mul(c, one, ggml_sigmoid(c, ggml_mul_mat(c, weight(l, "ffn_gate_inp_shexp.weight"), x)));
 }
 
 // ---- a batch
@@ -426,10 +432,9 @@ void LayerGraph::fill_inputs() {
         if (f.t->data) ggml_backend_tensor_set(f.t, f.data ? f.data : f.own.data(), 0, ggml_nbytes(f.t));
 }
 
-const char* LayerGraph::run(const Batch& b) {
+const char* LayerGraph::start(const Batch& b) {
     if (b.n > max_tokens) return "the batch is too large";
     if (b.n < 1 || b.pos + b.n > S.rows) return "the text does not fit into the cache";
-    const double t0 = now_ms();
     pos = b.pos;
     n = b.n;
     where = b.where;
@@ -440,37 +445,50 @@ const char* LayerGraph::run(const Batch& b) {
     kept.clear();
     if (const char* s = prepare()) return s;
     begin();
-    ggml_tensor* x;
-    if (b.from || b.streams) {
-        x = ggml_reshape_3d(c, input(GGML_TYPE_F32, N_EMBD * N_STREAM, n, b.streams), N_EMBD, N_STREAM, n);
-    } else {
-        x = ggml_reshape_3d(c, input(GGML_TYPE_F32, N_EMBD, n, b.embedding), N_EMBD, 1, n);
-        x = add(ggml_repeat_4d(c, x, N_EMBD, N_STREAM, n, 1));
+    return nullptr;
+}
+
+// all four streams begin with the word's vector
+ggml_tensor* LayerGraph::spread(const float* embedding) {
+    ggml_tensor* x = ggml_reshape_3d(c, input(GGML_TYPE_F32, N_EMBD, n, embedding), N_EMBD, 1, n);
+    return add(ggml_repeat_4d(c, x, N_EMBD, N_STREAM, n, 1));
+}
+
+bool LayerGraph::mixer(ggml_tensor*& x, const Batch& b, int l, bool last) {
+    if (l == 1) x = ngram_layer(x, input(GGML_TYPE_F32, N_EMBD, n, b.ngram));
+    Mix m = mix(x, "attn", l);
+    if (b.features && l >= 20 && l % 4 == 0) {
+        // a copy: with one more reader the library would no longer join the operators that follow
+        ggml_tensor* f = add(ggml_dup(c, m.x));
+        ggml_set_output(f);
+        out_features[(l - 20) / 4] = f;
     }
+    // the last layer only has to fill the cache, except for the tokens whose logits are wanted
+    const int first = last ? n - b.logits : 0;
+    ggml_tensor* y = is_sparse(l) ? attention(m, x, l, first) : deltanet(m.x, l);
+    if (!y) return false;
+    if (first) {
+        std::vector<int> rows(b.logits);
+        for (int i = 0; i < b.logits; ++i) rows[i] = first + i;
+        ggml_tensor* r = input(GGML_TYPE_I32, b.logits, 1, rows);
+        m.inject = last_rows(m.inject, r, false);
+        x = last_rows(x, r, true);
+        n = b.logits;
+    }
+    x = combine(x, y, m.inject);
+    return true;
+}
+
+const char* LayerGraph::run(const Batch& b) {
+    const double t0 = now_ms();
+    if (const char* s = start(b)) return s;
+    ggml_tensor* x = b.from || b.streams ? ggml_reshape_3d(c, input(GGML_TYPE_F32, N_EMBD * N_STREAM, n, b.streams),
+                                                           N_EMBD, N_STREAM, n)
+                                         : spread(b.embedding);
     const bool whole = b.to == N_LAYER && !taps;
     for (int l = b.from; l < b.to; ++l) {
-        if (l == 1) x = ngram_layer(x, input(GGML_TYPE_F32, N_EMBD, n, b.ngram));
-        Mix m = mix(x, "attn", l);
-        if (b.features && l >= 20 && l % 4 == 0) {
-            // a copy: with one more reader the library would no longer join the operators that follow
-            ggml_tensor* f = add(ggml_dup(c, m.x));
-            ggml_set_output(f);
-            out_features[(l - 20) / 4] = f;
-        }
-        // the last layer only has to fill the cache, except for the tokens whose logits are wanted
         const bool last = whole && l == N_LAYER - 1;
-        const int first = last ? n - b.logits : 0;
-        ggml_tensor* y = is_sparse(l) ? attention(m, x, l, first) : deltanet(m.x, l);
-        if (!y) break;
-        if (first) {
-            std::vector<int> rows(b.logits);
-            for (int i = 0; i < b.logits; ++i) rows[i] = first + i;
-            ggml_tensor* r = input(GGML_TYPE_I32, b.logits, 1, rows);
-            m.inject = last_rows(m.inject, r, false);
-            x = last_rows(x, r, true);
-            n = b.logits;
-        }
-        x = combine(x, y, m.inject);
+        if (!mixer(x, b, l, last)) break;
         const Mix f = mix(x, "ffn", l);
         x = keep(combine(x, experts(f.x, l), f.inject), "l_last", l);
         if (last) {
@@ -490,7 +508,91 @@ const char* LayerGraph::run(const Batch& b) {
     return err.empty() ? nullptr : err.c_str();
 }
 
-const char* LayerGraph::measure(size_t& size) {
+// ---- a batch whose routed experts are computed elsewhere
+
+void LayerGraph::Piece::release() {
+    if (memory) ggml_backend_buffer_free(memory);
+    memory = nullptr;
+}
+
+size_t LayerGraph::Piece::offset(int place, int most) {
+    size_t at = 0;
+    for (int p = 0; p < place; ++p) at += (size_t(most) * WIDTH[p] * sizeof(float) + 4095) & ~size_t(4095);
+    return at;
+}
+
+size_t LayerGraph::Piece::bytes(int most) {
+    return offset(PLACES, most);
+}
+
+const char* LayerGraph::Piece::allocate(ggml_backend_t device, int tokens) {
+    if (memory) return nullptr;
+    most = tokens;
+    memory = ggml_backend_buft_alloc_buffer(ggml_backend_get_default_buffer_type(device), bytes(most));
+    return memory ? nullptr : "no memory between the layers";
+}
+
+float* LayerGraph::Piece::at(Place p) const {
+    return (float*) ((char*) ggml_backend_buffer_get_base(memory) + offset(p, most));
+}
+
+// always a view, see NpuGraph::placed()
+ggml_tensor* LayerGraph::Piece::tensor(ggml_context* c, Place p, int rows) {
+    if (!all) {
+        all = ggml_new_tensor_1d(c, GGML_TYPE_F32, bytes(most) / sizeof(float));
+        ggml_backend_tensor_alloc(memory, all, ggml_backend_buffer_get_base(memory));
+    }
+    const size_t row = WIDTH[p] * sizeof(float);
+    return p == STREAMS ? ggml_view_3d(c, all, N_EMBD, N_STREAM, rows, N_EMBD * sizeof(float), row, offset(p, most))
+                        : ggml_view_2d(c, all, WIDTH[p], rows, row, offset(p, most));
+}
+
+const char* LayerGraph::advance(Piece& p) {
+    const double t0 = now_ms();
+    if (p.b.n > p.most) return "the batch is too large";
+    if (const char* s = start(p.b)) return s;
+    p.all = nullptr;
+    const int l = p.layer++;
+    ggml_tensor* x;
+    if (l) {
+        n = p.rows;
+        ggml_tensor* y = ggml_add(c, p.tensor(c, Piece::ROUTED, n), p.tensor(c, Piece::SHARED, n));
+        x = combine(p.tensor(c, Piece::STREAMS, n), y, p.tensor(c, Piece::INJECT, n));
+    } else
+        x = spread(p.b.embedding);
+    ggml_tensor *ids = nullptr, *share = nullptr;
+    p.rows = 0;
+    if (l == N_LAYER) {
+        out_logits = add(head(x));
+        ggml_set_output(out_logits);
+    } else if (mixer(x, p.b, l, l == N_LAYER - 1)) {
+        p.rows = n;
+        p.all = nullptr; // the graph may have been cut, see NpuGraph::cut()
+        const Mix f = mix(x, "ffn", l);
+        std::tie(ids, share) = route(f.x, l);
+        for (ggml_tensor* t : {add(ids), ids->view_src, share, share->view_src})
+            if (t) ggml_set_output(t);
+        for (const auto& [t, place] : {std::pair(shared_expert(f.x, l), Piece::SHARED),
+                                       {f.x, Piece::MIXED},
+                                       {x, Piece::STREAMS},
+                                       {f.inject, Piece::INJECT}})
+            add(ggml_cpy(c, t, p.tensor(c, place, n)));
+    }
+    n = p.b.n;
+    if (finish() && ids && !measuring) {
+        p.ids.resize(size_t(p.rows) * N_ACTIVE);
+        p.share.resize(p.ids.size());
+        for (int r = 0; r < p.rows; ++r) {
+            memcpy(&p.ids[size_t(r) * N_ACTIVE], (const char*) ids->data + r * ids->nb[1], N_ACTIVE * sizeof(int));
+            memcpy(&p.share[size_t(r) * N_ACTIVE], (const char*) share->data + r * share->nb[2],
+                   N_ACTIVE * sizeof(float));
+        }
+    }
+    build_ms = now_ms() - t0 - run_ms - pick_ms;
+    return err.empty() ? nullptr : err.c_str();
+}
+
+const char* LayerGraph::measure(size_t& size, Piece* apart) {
     needed = 0;
     for (int end : largest()) {
         Batch b;
@@ -501,7 +603,12 @@ const char* LayerGraph::measure(size_t& size) {
         b.logits = 1;
         b.features = true;
         measuring = true;
-        const char* s = run(b);
+        const char* s = nullptr;
+        if (apart) {
+            apart->b = b;
+            for (apart->layer = 0; !s && apart->layer <= N_LAYER;) s = advance(*apart);
+        } else
+            s = run(b);
         measuring = false;
         if (s) return s;
     }

@@ -39,6 +39,7 @@ our own graph (docs/NPU.md, docs/GPU.md)
 npu <job=arguments> ...         these share one load of the model
 gpu <job=arguments> ...         the same with the GPU as reader, except room
 both <job=arguments> ...        the same with NPU and GPU sharing the layers, except room
+split <job=arguments> ...       the same with the experts on the CPU and everything else on the NPU, except room
   repeat=<text>/<times>         reads a text again and again: is the result the same, bit for bit?
   state=<texts>                 the state the reader hands over, against the CPU's own
   nll=<text:split;...>          perplexity after a prompt read by the NPU against one read by the CPU; first+second = read in two goes, first~second = the first by the CPU
@@ -151,6 +152,7 @@ static int run(const std::vector<std::string>& a) {
     };
     HostOptions o = HostOptions::from_env();
     if (job == "npu") o.read = HostOptions::ON_NPU;
+    if (job == "split") o.read = HostOptions::ON_NPU_AND_CPU;
     if (job == "gpu") o.read = HostOptions::ON_GPU;
     if (job == "both") o.read = HostOptions::ON_BOTH;
     if (job == "recurrence") return recurrence();

@@ -15,8 +15,8 @@ public:
     // about 1,580 tokens, and beyond it the library aborts the program.
     static constexpr int MAX_TOKENS = 1568; // full rows of tiles, which are 32 high
 
-    NpuGraph(ggml_backend_t npu, const DeviceWeights& weights, DeviceState& state)
-        : LayerGraph(npu, weights, state, MAX_TOKENS) {}
+    NpuGraph(ggml_backend_t npu, const DeviceWeights& weights, DeviceState& state, int max_tokens = MAX_TOKENS)
+        : LayerGraph(npu, weights, state, max_tokens) {}
 
     ~NpuGraph() override;
 
@@ -25,7 +25,7 @@ public:
     // the address window needs that cut anyway, so there every batch fetches.
     int gather_from = 28672;
 
-    const char* measure(size_t& size) override;
+    const char* measure(size_t& size, Piece* apart = nullptr) override;
 
     size_t working_bytes() const override { return LayerGraph::working_bytes() + carry_bytes(); }
 

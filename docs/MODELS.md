@@ -83,6 +83,6 @@ The processors compute with a few formats only. What a file has in another one i
 
 **Not supported:** NVFP4 and FP8 files. These formats do not suit these processors, and there are no plans for them. TriDrake refuses such files.
 
-**Size.** NPU and GPU together can use about 29 GB for weights and cache, the NPU alone about 32 GB. A file that needs more is read by the CPU alone; TriDrake says so when it starts. If all experts are in Q4_K, Q5_K and Q6_K, `--cpu` uses the file as it lies on the disk, otherwise it makes the tiles in memory first.
+**Size.** NPU and GPU together can use about 29 GB for weights and cache, the NPU alone about 32 GB. With a file that needs more, or on a computer with less memory, the NPU still reads but [the CPU computes the experts](NPU.md#the-experts-on-the-cpu-for-computers-with-32-gb-m); TriDrake says so when it starts. If all experts are in Q4_K, Q5_K and Q6_K, `--cpu` uses the file as it lies on the disk, otherwise it makes the tiles in memory first.
 
 **Speed of loading.** A file whose formats all fit is used directly. Converting takes about a second otherwise; the experts are copied to NPU and GPU memory in any case.

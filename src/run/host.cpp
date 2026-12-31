@@ -6,6 +6,7 @@
 #include "gpu/writer.h"
 #include "npu/llama_reader.h"
 #include "npu/part.h"
+#include "npu/split_part.h"
 #include <cstdio>
 
 namespace tridrake {
@@ -64,6 +65,9 @@ static std::unique_ptr<Reader> make_reader(HostOptions::Read read, const HostOpt
         if (!o.own_graph) return std::make_unique<LlamaReader>();
         parts.push_back(std::make_unique<NpuPart>());
         return std::make_unique<GraphReader>("NPU", Reader::Cost{380, 1.4}, std::move(parts));
+    case HostOptions::ON_NPU_AND_CPU:
+        parts.push_back(std::make_unique<SplitPart>());
+        return std::make_unique<GraphReader>("NPU and CPU", Reader::Cost{400, 1.2}, std::move(parts));
     case HostOptions::ON_GPU:
         parts.push_back(std::make_unique<GpuPart>(0, GpuPart::MAX_TOKENS, o.gpu_writes));
         if (o.gpu_writes) writing = static_cast<GpuPart*>(parts[0].get());
@@ -99,7 +103,16 @@ bool Host::open_reader(const HostOptions& o) {
     }
     const double both_gb = room_for_model(room.limit, true), alone_gb = room_for_model(room.limit, false);
     HostOptions::Read read = o.read;
-    const double gb = M.shared_gb() + cache_gb(o.context);
+    double gb = M.shared_gb() + cache_gb(o.context);
+    if ((read == HostOptions::ON_NPU || read == HostOptions::ON_BOTH) && gb > alone_gb && o.own_graph) {
+        fprintf(
+            stderr,
+            "weights and cache would take %.1f GB, more than NPU and GPU can use here (%.1f): the NPU reads, but the "
+            "CPU computes the experts for it\n",
+            gb, alone_gb);
+        read = HostOptions::ON_NPU_AND_CPU;
+    }
+    if (read == HostOptions::ON_NPU_AND_CPU) gb = M.shared_gb(0, N_LAYER, false) + cache_gb(o.context);
     encoder_fits = gb + ENCODER_GB <= alone_gb; // both_gb leaves enough room in any case
     if (read != HostOptions::CPU_ONLY && gb > alone_gb) {
         fprintf(stderr,
@@ -167,7 +180,8 @@ bool Host::open_reader(const HostOptions& o) {
         if (with_reader || !o.reader_optional) return with_reader;
         // Both, then the GPU if it is to write, then the NPU
         const bool gpu_next = read == HostOptions::ON_BOTH && o.gpu_writes;
-        if (o.read != HostOptions::ON_BOTH || read == HostOptions::ON_NPU) return true;
+        if (o.read != HostOptions::ON_BOTH || read == HostOptions::ON_NPU || read == HostOptions::ON_NPU_AND_CPU)
+            return true;
         read = gpu_next ? HostOptions::ON_GPU : HostOptions::ON_NPU;
         fprintf(stderr, "trying the %s alone\n", gpu_next ? "GPU" : "NPU");
         leaving.reset();
@@ -204,12 +218,13 @@ bool Host::open(const HostOptions& o) {
     if (!enough_memory(o, M)) return false;
     if (!open_reader(o)) return false;
     const double t = now_ms();
-    if (!with_reader && !M.rows_will_do()) M.tile_here();
+    if (!with_reader && !M.rows_will_do() && !M.L[0].gate_tiles) M.tile_here();
     M.warm();
     warm_ms = now_ms() - t;
     const bool lent = with_reader && reader->lends_cache();
     engine = std::make_unique<Engine>(M, o.context, o.cores, o.qos, !lent, o.spin);
     if (lent) reader->lend_cache(*engine);
+    if (with_reader) reader->compute_on(*engine);
     engine->writer = writer.get();
     if (!o.draft.empty()) drafter = std::make_unique<Drafter>(o.draft, *engine, 0);
     if (writer && drafter) writer->prepare(*drafter);

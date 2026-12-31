@@ -57,6 +57,8 @@ Without a question it starts a conversation. In it:
   --both               read prompts on NPU and GPU together (default); if the GPU cannot be used, on the NPU alone
   --npu                on the NPU alone: faster below about 3,000 tokens, slower above, and the GPU stays free
   --gpu                on the GPU alone; the NPU is not used
+  --npu-cpu            on NPU and CPU: the CPU computes the experts, the NPU everything else, and the CPU writes. TriDrake does this by itself
+                       where NPU and GPU cannot use enough memory for the whole model, on computers with 32 GB
   --mode quiet         the GPU writes: usually faster than the CPU and much cooler. NPU and GPU read long texts a little more slowly than in the other mode,
                        because the GPU needs the whole model for writing. With --gpu: without the NPU. --write-gpu is the same.
                        This is the default for contexts of up to 262144 tokens
@@ -193,8 +195,8 @@ struct Options {
     std::vector<std::string> images; // paths
     int pieces = Eyes::USUAL_PIECES;
     int most = INT_MAX;
-    bool cpu = false, npu = false, gpu = false, both = false, drafts = true, quiet = false, serve = false,
-         check = false;
+    bool cpu = false, npu = false, gpu = false, both = false, npu_cpu = false, drafts = true, quiet = false,
+         serve = false, check = false;
     int port = 8484;
     std::string address = ServeOptions().host, key;
     std::string notes; // for the user, before the work begins
@@ -259,14 +261,14 @@ static bool may_listen(Options& o) {
 }
 
 static bool uses_npu(const HostOptions& o) {
-    return o.read == HostOptions::ON_NPU || o.read == HostOptions::ON_BOTH;
+    return o.read == HostOptions::ON_NPU || o.read == HostOptions::ON_BOTH || o.read == HostOptions::ON_NPU_AND_CPU;
 }
 
 // The NPU must not be used: the GPU reads, or the CPU if only the NPU was wanted. why: for the user
 static void without_npu(Options& o, const char* why) {
     if (!uses_npu(o.host)) return;
     o.notes += why;
-    o.host.read = o.host.read == HostOptions::ON_NPU ? HostOptions::CPU_ONLY : HostOptions::ON_GPU;
+    o.host.read = o.host.read == HostOptions::ON_BOTH ? HostOptions::ON_GPU : HostOptions::CPU_ONLY;
 }
 
 static bool parse(int argc, wchar_t** argv, Options& o) {
@@ -330,6 +332,8 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             o.cpu = true;
         else if (k == "--npu")
             o.npu = true;
+        else if (k == "--npu-cpu")
+            o.npu_cpu = true;
         else if (k == "--gpu")
             o.gpu = true;
         else if (k == "--write-gpu") // also what became of "--mode quiet" (settings.cpp)
@@ -387,15 +391,15 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         fputs("--ctx must be between 1024 and 524288\n", stderr);
         return false;
     }
-    if (o.cpu + o.npu + o.gpu + o.both > 1) {
-        fputs("--both, --npu, --gpu and --cpu exclude each other\n", stderr);
+    if (o.cpu + o.npu + o.gpu + o.both + o.npu_cpu > 1) {
+        fputs("--both, --npu, --gpu, --npu-cpu and --cpu exclude each other\n", stderr);
         return false;
     }
     if (write && write_cpu) {
         fputs("--mode quiet (--write-gpu) and --mode long-context (--write-cpu) exclude each other\n", stderr);
         return false;
     }
-    if (write && (o.cpu || o.npu)) {
+    if (write && (o.cpu || o.npu || o.npu_cpu)) {
         fputs("--mode quiet (--write-gpu) needs the GPU: it goes with --both or --gpu\n", stderr);
         return false;
     }
@@ -404,10 +408,11 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         return false;
     }
     const bool alone = o.npu || (!o.both && !o.host.own_graph); // llama.cpp's reader has no part for the GPU
-    o.host.read = o.cpu   ? HostOptions::CPU_ONLY
-                  : o.gpu ? HostOptions::ON_GPU
-                  : alone ? HostOptions::ON_NPU
-                          : HostOptions::ON_BOTH;
+    o.host.read = o.cpu       ? HostOptions::CPU_ONLY
+                  : o.gpu     ? HostOptions::ON_GPU
+                  : o.npu_cpu ? HostOptions::ON_NPU_AND_CPU
+                  : alone     ? HostOptions::ON_NPU
+                              : HostOptions::ON_BOTH;
     o.asked = o.host.read;
     if (!env("TRIDRAKE_NO_NPU", "").empty())
         without_npu(o, "the NPU does not work, so TriDrake goes on without it. Restarting Windows usually helps\n");
@@ -415,9 +420,10 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
     if (gpu_reads && !write && !write_cpu && env("TRIDRAKE_WRITE", "").empty()) {
         o.host.gpu_writes = quiet_suits(o.host.context, std::popcount(cores().fast));
         if (!o.host.gpu_writes)
-            o.notes += "note: for a context of more than 262,144 tokens TriDrake takes the long-context mode: the CPU "
-                       "writes, long texts are read "
-                       "faster and more memory stays free, but it takes about twice the power. --mode quiet changes that\n";
+            o.notes +=
+                "note: for a context of more than 262,144 tokens TriDrake takes the long-context mode: the CPU "
+                "writes, long texts are read "
+                "faster and more memory stays free, but it takes about twice the power. --mode quiet changes that\n";
     }
     if (o.host.read == HostOptions::ON_NPU && !o.host.own_graph && o.host.context > 131072)
         o.notes +=

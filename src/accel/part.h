@@ -7,6 +7,8 @@
 
 namespace tridrake {
 
+struct Engine;
+
 class Part {
 public:
     // It reads layers [from, to), and with the last one the output head. If it is to write too, it holds the layers from `first` on.
@@ -54,16 +56,19 @@ public:
     };
 
     // A batch of any size through all layers of this part, cut into graphs that the device takes. b.from and b.to are filled in here.
-    const char* run(LayerGraph::Batch b, const Results& results);
+    virtual const char* run(LayerGraph::Batch b, const Results& results);
+
+    // The engine whose threads compute the experts, if this part leaves those to the CPU. Before the first read
+    virtual void compute_on(Engine&) {}
 
     // Why the device must not be used now: other programs have taken its memory, or it has not recovered from that. nullptr: all is well.
     const char* trouble();
 
-    int most() const { return graph->max_tokens; } // tokens in one graph
+    virtual int most() const { return graph->max_tokens; } // tokens that it takes at once
 
     // bytes in the device's memory now. What is borrowed counts too, because Windows counts it for both.
     size_t holds() const {
-        return weights.bytes + state.bytes + state.bytes_outside + (graph ? graph->working_bytes() : 0);
+        return weights.bytes + state.bytes + state.bytes_outside + (graph ? graph->working_bytes() : 0) + beside();
     }
 
     static inline bool hold_fails = false, fetch_fails = false; // tests: hold() or fetch() ends with an error
@@ -94,6 +99,8 @@ protected:
     virtual std::unique_ptr<LayerGraph> make_graph() = 0;
 
     virtual const char* take_working_memory(); // returns an error text, or nullptr
+
+    virtual size_t beside() const { return 0; } // bytes of it that the graph does not know of
 
     virtual const char* after_first_batch() { return nullptr; } // the same; on the thread that brings the device up
 

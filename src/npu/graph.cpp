@@ -139,7 +139,7 @@ ggml_tensor* NpuGraph::attend_to_picks(ggml_tensor* queries, int l, int first) {
         ggml_tensor* t = add(ggml_get_rows(c, as(cache, GGML_TYPE_I32, words, S.rows / BLOCK, 1), blocks));
         return ggml_permute(c, as(t, cache->type, HEAD_DIM, N_KV_HEAD, rows), 0, 2, 1, 3);
     };
-    ggml_tensor* out = placed(carry_bytes() - size_t(WIDE) * MAX_TOKENS * sizeof(float), WIDE, n - first, 1);
+    ggml_tensor* out = placed(carry_bytes() - size_t(WIDE) * max_tokens * sizeof(float), WIDE, n - first, 1);
     size_t blocks = 0;
     for (Picks& each : merged) {
         // the mask is written when this graph is complete, so it keeps what it needs
@@ -172,7 +172,7 @@ ggml_tensor* NpuGraph::attend_to_picks(ggml_tensor* queries, int l, int first) {
 // Memory that outlives a graph: the streams, how the layer's output is shared among them, queries with gates, and the attention's result.
 size_t NpuGraph::carry_bytes() const {
     const size_t row = N_EMBD * N_STREAM + 32 + 2 * N_Q_HEAD * HEAD_DIM + N_Q_HEAD * HEAD_DIM;
-    return ever_gathers() ? row * MAX_TOKENS * sizeof(float) : 0;
+    return ever_gathers() ? row * max_tokens * sizeof(float) : 0;
 }
 
 // Always a view: the library sizes a plain tensor of several rows as if it were stored in tiles, and streams four rows high count
@@ -269,8 +269,8 @@ std::vector<int> NpuGraph::largest() const {
     return ends;
 }
 
-const char* NpuGraph::measure(size_t& size) {
-    const char* s = LayerGraph::measure(size);
+const char* NpuGraph::measure(size_t& size, Piece* apart) {
+    const char* s = LayerGraph::measure(size, apart);
     size += carry_bytes();
     return s;
 }

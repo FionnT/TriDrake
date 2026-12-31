@@ -1,0 +1,42 @@
+// The NPU and the CPU read together (docs/NPU.md): the CPU computes the routed experts, the NPU everything else in all layers. Then the NPU needs only
+// 1.6 GB of weights, and the experts, 92% of the model, lie once in ordinary memory. That is for computers with 32 GB: there NPU and GPU can use
+// 15.8 GiB, too little for the whole model. The idea comes from ToRc (github.com/Rendeverance/ToRc).
+//
+// Nobody waits for long, because a batch goes through the layers in two pieces: while the CPU computes the experts of one, the NPU is at work on the
+// other one. The second piece always follows the first, whose keys, values and state it needs.
+#pragma once
+#include "cpu/expert_batch.h"
+#include "npu/part.h"
+
+namespace tridrake {
+
+class SplitPart : public NpuPart {
+public:
+    static constexpr int PIECE =
+        512; // tokens. More would not be quicker, and a batch has to end before a read can be stopped
+
+    SplitPart() { weights.routed = false; }
+
+    const char* run(LayerGraph::Batch b, const Results& results) override;
+
+    int most() const override { return 2 * piece(); }
+
+    void compute_on(Engine& e) override { experts = std::make_unique<ExpertBatch>(e, piece()); }
+
+private:
+    static int piece(); // TRIDRAKE_PIECE
+    std::unique_ptr<LayerGraph> make_graph() override;
+    const char* take_working_memory() override;
+    bool before_close() override;
+
+    const char* measure(size_t& size) override { return npu->measure(size, &pieces[0]); }
+
+    size_t beside() const override { return 2 * LayerGraph::Piece::bytes(piece()); }
+
+    const char* both(int count, const Results& results, int wanted);
+
+    LayerGraph::Piece pieces[2];
+    std::unique_ptr<ExpertBatch> experts;
+};
+
+} // namespace tridrake

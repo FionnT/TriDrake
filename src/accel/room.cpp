@@ -1,4 +1,5 @@
 #include "accel/room.h"
+#include "base/options.h"
 #include "base/windows.h"
 #include <algorithm>
 #include <dxgi.h>
@@ -77,7 +78,8 @@ static double used_gib() {
 static std::atomic<bool> has_answered{false};
 
 Room graphics_room() {
-    static const double limit = limit_gib(); // changes only with a restart of Windows
+    // It changes only with a restart of Windows. Tests: a computer with less memory
+    static const double test = atof(env("TRIDRAKE_TEST_LIMIT", "0").c_str()), limit = test > 0 ? test : limit_gib();
     const double used = used_gib();
     if (used < 0) return {limit, 0, false};
     has_answered = true;

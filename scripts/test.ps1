@@ -1,13 +1,13 @@
 # Tests. -Unit: about a minute, no model, and with stand-ins the memory guard, the installer and the checks for a package. -Model: about 2 minutes on the CPU,
 # needs 27 GB of free RAM. -Npu: about 3 minutes more.
-# -Gpu, -Both: the same as -Npu with the GPU as reader, or NPU and GPU together.
+# -Gpu, -Both, -Split: the same as -Npu with the GPU as reader, NPU and GPU together, or NPU and CPU, which is for computers with 32 GB.
 # -Write: about 30 minutes. The GPU writes: against the CPU from the same state, in passes of every width, back to the CPU, and a failure in the middle. Then the same with the
 # NPU reading its share in the GPU's memory, and with a cache that begins small and grows.
 # At last conversations that wait while the cache moves, texts with the same beginning, a draft model that fails on the GPU, an SSD that fails, and layers
 # that change hands for a long text.
 # -Server: about 3 minutes, asks the server questions the way chat programs and coding tools do; needs Python. The server runs on the CPU alone and
-# with NPU and GPU together; with -Npu also as on a computer without our GPU library, with -Gpu on the GPU alone, with -Write with the GPU
-# writing, once without and once with the NPU. That takes 3 minutes more each.
+# with NPU and GPU together; with -Npu also as on a computer without our GPU library, with -Gpu on the GPU alone, with -Split on NPU
+# and CPU, with -Write with the GPU writing, once without and once with the NPU. That takes 3 minutes more each.
 # -Long: about 9 minutes, the server as TriDrake starts without options, with texts of 60,000 tokens and more: layers change hands between GPU and NPU while
 # conversations wait and clients leave.
 # -Page: seconds, no model. The chat page in Edge, without a window; needs Python.
@@ -20,12 +20,12 @@
 # below out\ and runs only the tridrake.exe in there, with that folder and Windows' own in the path: --help, --check, and the server in all its modes. It prints
 # which files were loaded, and fails if a DLL comes from elsewhere. Only the models are those of tridrake.local.json. With -Server, -Both, -Gpu, -Write or
 # -Long it leaves out --check and runs only these servers of tests\server\check.py: cpu and both, both, gpu, write and save, long.
-param([switch]$Unit, [switch]$Model, [switch]$Npu, [switch]$Gpu, [switch]$Both, [switch]$Write, [switch]$Server, [switch]$Long, [switch]$Sdk, [switch]$Page, [string]$Package = '')
+param([switch]$Unit, [switch]$Model, [switch]$Npu, [switch]$Gpu, [switch]$Both, [switch]$Split, [switch]$Write, [switch]$Server, [switch]$Long, [switch]$Sdk, [switch]$Page, [string]$Package = '')
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot\config.ps1"
 function Test-Exit([string]$what) { if ($LASTEXITCODE) { throw "$what failed (exit $LASTEXITCODE)" } }
 if ($Package) {
-    if ($Unit -or $Model -or $Npu -or $Sdk -or $Page) { throw '-Unit, -Model, -Npu, -Sdk and -Page test a build from source. -Package goes alone or with -Server, -Both, -Gpu, -Write or -Long' }
+    if ($Unit -or $Model -or $Npu -or $Split -or $Sdk -or $Page) { throw '-Unit, -Model, -Npu, -Split, -Sdk and -Page test a build from source. -Package goes alone or with -Server, -Both, -Gpu, -Write or -Long' }
     . "$TriDrakeRoot\tests\package\package.ps1"
     $folder = Open-Package $Package "$TriDrakeRoot\out"
     $exe = "$folder\tridrake.exe"
@@ -68,7 +68,7 @@ if ($Package) {
     } finally { Pop-Location; $env:PATH = $old }
     return
 }
-if (-not ($Unit -or $Model -or $Npu -or $Gpu -or $Both -or $Write -or $Server -or $Long -or $Sdk -or $Page)) { $Unit = $true }
+if (-not ($Unit -or $Model -or $Npu -or $Gpu -or $Both -or $Split -or $Write -or $Server -or $Long -or $Sdk -or $Page)) { $Unit = $true }
 if ($Unit) {
     $old = $env:PATH
     try {
@@ -121,7 +121,7 @@ if ($Model) {
     & "$PSScriptRoot\lab.ps1" saved, "$env:TRIDRAKE_REF\edit.ids", "$TriDrakeRoot\out" -Name test
     Test-Exit 'saved'
 }
-foreach ($reader in @(if ($Npu) { 'npu' }) + @(if ($Gpu) { 'gpu' }) + @(if ($Both) { 'both' })) {
+foreach ($reader in @(if ($Npu) { 'npu' }) + @(if ($Gpu) { 'gpu' }) + @(if ($Both) { 'both' }) + @(if ($Split) { 'split' })) {
     & "$PSScriptRoot\lab.ps1" $reader, 'state=prose;longtext1537', 'talk=longtext3300', 'run=edit/96/0' -Name test -MaxSec 240
     Test-Exit $reader
 }
@@ -152,8 +152,8 @@ if ($Write) {
 if ($Sdk -and -not (Test-Path "$TriDrakeRoot\out\sdk")) { throw 'the packages are missing: see docs/TESTING.md' }
 if ($Server -or $Long -or $Sdk) {
     $python = (Get-Command python).Source
-    foreach ($set in @(if ($Server) { 'cpu', 'both' }) + @(if ($Server -and $Npu) { 'npu' }) + @(if ($Server -and $Gpu) { 'gpu' }) + @(if ($Server -and $Write) { 'write', 'save' }) + @(if ($Long) { 'long' }) + @(if ($Sdk) { 'sdk' })) {
-        $dlls = Set-TriDrake -Npu:($set -in 'npu', 'both', 'save', 'long') -Gpu:($set -in 'gpu', 'both', 'write', 'save', 'long')
+    foreach ($set in @(if ($Server) { 'cpu', 'both' }) + @(if ($Server -and $Npu) { 'npu' }) + @(if ($Server -and $Split) { 'split' }) + @(if ($Server -and $Gpu) { 'gpu' }) + @(if ($Server -and $Write) { 'write', 'save' }) + @(if ($Long) { 'long' }) + @(if ($Sdk) { 'sdk' })) {
+        $dlls = Set-TriDrake -Npu:($set -in 'npu', 'split', 'both', 'save', 'long') -Gpu:($set -in 'gpu', 'both', 'write', 'save', 'long')
         & "$PSScriptRoot\guard.ps1" -Name "server $set $(Get-Date -Format s)" -Log "$TriDrakeRoot\out\server.txt" -Exe $python `
             -ArgList '-I', "$TriDrakeRoot\tests\server\check.py", "$TriDrakeRoot\build\tridrake.exe", $set, "$TriDrakeRoot\out\server-$set.log" -Path $dlls -MaxSec $(if ($set -eq 'long') { 1200 } else { 420 })
         Test-Exit "server, $set"
