@@ -100,6 +100,19 @@ bool read_block(ggml_type type, const uint8_t* row, int k, Block& b) {
     }
 }
 
+// The largest power of two by which these numbers can be multiplied, and the scale divided, without an error in 8 bits. The NPU rounds its sums as if
+// the weights used all 8 bits: numbers from -8 to 7 lose most of their precision there, and a text read that way is nearly useless.
+int room_above(const Block& b) {
+    const auto [least, most] = std::minmax_element(b.q, b.q + 32);
+    int up = 1;
+    for (int next = 2; next <= 64; next *= 2) {
+        const float scale = b.scale / next;
+        if (*least * next < -128 || *most * next > 127 || (float) (f16) scale != scale) break;
+        up = next;
+    }
+    return up;
+}
+
 // 16 or 32 values as whole numbers from -most to most
 float nearest(const float* x, int n, int most, int* q) {
     float top = 0;
@@ -292,8 +305,9 @@ void convert_rows(ggml_type from, const uint8_t* in, ggml_type to, uint8_t* out,
             Block b;
             for (int k = 0; k < n / 32; ++k) {
                 read_block(from, in, k, b);
-                put_half(out + k * 34, 0, b.scale);
-                for (int i = 0; i < 32; ++i) out[k * 34 + 2 + i] = (uint8_t) (int8_t) b.q[i];
+                const int up = room_above(b);
+                put_half(out + k * 34, 0, b.scale / up);
+                for (int i = 0; i < 32; ++i) out[k * 34 + 2 + i] = (uint8_t) (int8_t) (b.q[i] * up);
             }
             continue;
         }
