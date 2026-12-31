@@ -9,7 +9,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 import documents
 PAGE = os.path.join(HERE, '..', '..', 'src', 'serve', 'page')
-FILES = {'/': (PAGE, 'index.html'), '/page.css': (PAGE, 'page.css'), '/page.js': (PAGE, 'page.js'), '/markdown.js': (PAGE, 'markdown.js'), '/documents.js': (PAGE, 'documents.js'), '/icon.svg': (PAGE, 'icon.svg'),
+FILES = {'/': (PAGE, 'index.html'), '/page.css': (PAGE, 'page.css'), '/page.js': (PAGE, 'page.js'), '/markdown.js': (PAGE, 'markdown.js'), '/documents.js': (PAGE, 'documents.js'), '/dragons.svg': (PAGE, 'dragons.svg'),
          '/test': (HERE, 'test.html'), '/test.js': (HERE, 'test.js')}
 PDFJS = os.path.join(HERE, '..', '..', 'data', 'pdfjs')  # from scripts/get-pdfjs.ps1
 if not os.path.exists(PDFJS): sys.exit('data/pdfjs is missing: run scripts/get-pdfjs.ps1')

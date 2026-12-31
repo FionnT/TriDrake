@@ -68,7 +68,7 @@ add_library(tridrake_serve STATIC
     src/serve/page.cpp src/serve/addresses.cpp src/run/settings.cpp)
 # the files of the chat page become texts in the program
 set(PAGE_TEXTS "")
-foreach(f index.html page.css page.js markdown.js documents.js icon.svg)
+foreach(f index.html page.css page.js markdown.js documents.js dragons.svg)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/serve/page/${f})
     file(READ src/serve/page/${f} PAGE_TEXT)
     string(TOUPPER ${f} PAGE_NAME)

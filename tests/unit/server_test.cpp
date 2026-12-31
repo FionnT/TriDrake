@@ -192,6 +192,13 @@ TEST(server_shows_a_page_to_people) {
         CHECK(a && a->status == 200 && a->body.size() > 2000 && a->body.back() == '\n');
         CHECK(a && a->get_header_value("X-Content-Type-Options") == "nosniff");
     }
+    // the icon that the page names is there; the old name is not used again, because browsers still have the old picture under it
+    a = c.Get("/dragons.svg");
+    CHECK(a && a->status == 200 && a->get_header_value("Content-Type") == "image/svg+xml" && a->body.find("#ef390c") != std::string::npos);
+    a = c.Get("/", browser);
+    CHECK(a && a->body.find("rel=\"icon\" href=\"/dragons.svg\"") != std::string::npos);
+    a = c.Get("/icon.svg");
+    CHECK(a && a->status == 404);
     a = c.Get("/favicon.ico");
     CHECK(a && a->status == 200 && a->get_header_value("Content-Type") == "image/svg+xml");
     // PDF.js is a part of the program, whole and unchanged

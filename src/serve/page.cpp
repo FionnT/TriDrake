@@ -11,8 +11,8 @@ const PageFile* page_file(const std::string& path) {
                                      {"/page.js", "text/javascript; charset=utf-8", PAGE_JS},
                                      {"/markdown.js", "text/javascript; charset=utf-8", MARKDOWN_JS},
                                      {"/documents.js", "text/javascript; charset=utf-8", DOCUMENTS_JS},
-                                     {"/icon.svg", "image/svg+xml", ICON_SVG},
-                                     {"/favicon.ico", "image/svg+xml", ICON_SVG}}; // some browsers ask for it anyway
+                                     {"/dragons.svg", "image/svg+xml", DRAGONS_SVG},
+                                     {"/favicon.ico", "image/svg+xml", DRAGONS_SVG}}; // some browsers ask for it anyway
     for (auto& f : FILES)
         if (path == f.path) return &f;
     static const std::vector<PageFile> LIBRARY = [] {
