@@ -30,7 +30,6 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 - **More layers for the NPU in the quiet mode,** if Windows or the driver stops counting shared memory twice.
 - **A faster start.** Most of the wait is the driver taking over the memory.
 - **Pictures:** faster encoding, and room for the encoder when graphics memory is short.
-- **PDF and Word files on the chat page,** opened on the laptop itself, without sending them anywhere. Today it takes pictures and text files.
 - **Measurements on battery.**
 
 ## Ideas for later

@@ -1,4 +1,4 @@
-// The chat page that the server shows to people: the files of src/serve/page, which are part of the program
+// The chat page that the server shows to people: the files of src/serve/page and PDF.js, which are part of the program
 #pragma once
 #include <string>
 #include <string_view>

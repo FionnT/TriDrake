@@ -39,6 +39,7 @@ our own graph (docs/NPU.md, docs/GPU.md)
 npu <job=arguments> ...         these share one load of the model
 gpu <job=arguments> ...         the same with the GPU as reader, except room
 both <job=arguments> ...        the same with NPU and GPU sharing the layers, except room
+  repeat=<text>/<times>         reads a text again and again: is the result the same, bit for bit?
   state=<texts>                 the state the reader hands over, against the CPU's own
   nll=<text:split;...>          perplexity after a prompt read by the NPU against one read by the CPU; first+second = read in two goes, first~second = the first by the CPU
   run=<texts>/<n>/<both>        the NPU reads, the CPU writes; both=1 reads on the CPU too and compares the text
@@ -93,6 +94,7 @@ static int one_npu_job(NpuBench b, const std::string& k, const std::string& v) {
     if (k == "rowsmissing") return npu_rows_missing(b, v);
     if (k == "grow") return npu_grow(b, v);
     if (k == "versus") return npu_versus(b, v);
+    if (k == "repeat") return npu_repeat(b, v);
     if (k == "run") {
         const auto p = split(v, '/');
         return p.size() < 2 ? 1 : npu_run(b, p[0], atoi(p[1].c_str()), p.size() > 2 && p[2] == "1");

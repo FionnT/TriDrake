@@ -1,6 +1,7 @@
 // The chat page. It asks the server the way every other program does, with POST /v1/chat/completions. The chats are kept by the browser
 // (IndexedDB); the server writes nothing down.
 import {render} from './markdown.js';
+import {Unreadable, kind_of, read_document} from './documents.js';
 
 const $ = id => document.getElementById(id);
 const number = n => n.toLocaleString('en-US');
@@ -105,7 +106,7 @@ let current = null; // the chat on the screen; null: a new one
 
 // what has not been sent yet, for each chat
 const drafts = new Map();
-const empty_draft = () => ({text: '', pictures: [], files: [], instead: null}); // instead: index of the message that it replaces
+const empty_draft = () => ({text: '', pictures: [], files: [], reading: [], instead: null}); // reading: files that are still being read; instead: index of the message that it replaces
 const place = () => current?.id ?? '';
 const draft = () => drafts.get(place()) ?? drafts.set(place(), empty_draft()).get(place());
 
@@ -505,6 +506,7 @@ const new_id = () => [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.
 
 async function send() {
     const d = draft();
+    if (d.reading.length) return toast(`${d.reading[0].name} is still being read.`);
     if (runs.has(place()) || !(d.text.trim() || d.pictures.length || d.files.length)) return;
     const message = {role: 'user', text: d.text.trim(), pictures: d.pictures, files: d.files};
     if (!current) {
@@ -579,7 +581,7 @@ function view_user(m, index) {
     if (m.text) a.append(el('div', 'said', m.text));
     a.append(el('div', 'foot', button('', 'Edit', () => {
         if (runs.has(current.id)) return toast('Stop the answer first.');
-        drafts.set(current.id, {text: m.text, pictures: [...m.pictures], files: [...m.files], instead: index});
+        drafts.set(current.id, {text: m.text, pictures: [...m.pictures], files: [...m.files], reading: [], instead: index});
         show_draft();
         $('text').focus();
     }), button('', 'Copy', e => copy(m.text, e.target))));
@@ -720,7 +722,7 @@ function show() { // the whole chat
         }));
     else
         $('messages').replaceChildren(el('div', 'empty', el('h2', '', 'Ask TriDrake'),
-            el('p', '', `The model runs on ${HERE ? 'this computer' : `the computer ${location.hostname}`}${searching() ? '. When it searches the web, its search queries go to Exa, and they can contain something of what you write. ' : HERE ? ', and what you write stays on it. ' : ', and what you write goes only there. '}You can attach ${server.sees ? 'pictures and ' : ''}text files${server.context ? `, up to ${number(server.context)} tokens at once` : ''}.`)));
+            el('p', '', `The model runs on ${HERE ? 'this computer' : `the computer ${location.hostname}`}${searching() ? '. When it searches the web, its search queries go to Exa, and they can contain something of what you write. ' : HERE ? ', and what you write stays on it. ' : ', and what you write goes only there. '}You can attach ${server.sees ? 'pictures, ' : ''}PDF, Word and text files${server.context ? `, up to ${number(server.context)} tokens at once` : ''}.`)));
     if (run && !run.message) { // the user compacts the chat
         const line = el('div', 'state');
         $('messages').append(line);
@@ -749,7 +751,7 @@ function show_tools() {
     const busy = runs.has(place()), d = draft();
     $('stop').hidden = !busy;
     $('send').hidden = busy;
-    $('send').disabled = !(d.text.trim() || d.pictures.length || d.files.length);
+    $('send').disabled = d.reading.length > 0 || !(d.text.trim() || d.pictures.length || d.files.length);
     $('web').setAttribute('aria-pressed', searching());
 }
 
@@ -776,7 +778,12 @@ function show_draft() {
     };
     $('attached').replaceChildren(
         ...d.pictures.map((p, i) => el('li', '', picture(p), item(p, d.pictures, 'picture ' + (i + 1)))),
-        ...d.files.map(f => el('li', '', file(f), item(f, d.files, f.name))));
+        ...d.files.map(f => el('li', '', file(f), item(f, d.files, f.name))),
+        ...d.reading.map(r => {
+            const b = button('round', icon('close'), () => r.stop.abort());
+            b.setAttribute('aria-label', 'Do not read ' + r.name);
+            return el('li', '', r.shown, b);
+        }));
     show_tools();
 }
 
@@ -866,14 +873,61 @@ async function attach(files) {
             else d.pictures.push(await prepare_picture(f));
             continue;
         }
-        const text = f.size > 32e6 ? null : decode(new Uint8Array(await f.arrayBuffer()));
-        if (text === null) toast(`${f.name} is not a text file. TriDrake reads pictures and plain text; copy the text of other documents here.`);
-        else if (text.trim()) d.files.push({name: f.name, text});
+        const text = await read_file(d, f);
+        if (!text?.trim()) continue;
+        d.files.push({name: f.name, text});
+        const n = guess(text);
+        if (server.context && n > server.context) toast(`${f.name} has about ${short(n)} tokens. TriDrake was started with room for ${short(server.context)}, so it does not fit.`);
     }
     show_draft();
-    $('text').focus();
+    if (!page_covered()) $('text').focus();
 }
 
+async function read_file(d, f) { // its text; if there is none, says why and returns null
+    if (f.size > 200e6) return toast(`${f.name} is too large.`), null;
+    const note = el('small', '', 'Reading'), r = {name: f.name, stop: new AbortController(), shown: el('span', 'file', f.name + ' ', note)};
+    const {signal} = r.stop;
+    d.reading.push(r);
+    show_draft();
+    try {
+        const bytes = new Uint8Array(await f.arrayBuffer()), kind = kind_of(bytes);
+        if (!kind) {
+            const text = f.size > 32e6 ? null : decode(bytes);
+            if (text === null) toast(`${f.name} is not a text file. TriDrake reads pictures, PDF and Word files and plain text; copy the text of other documents here.`);
+            return text;
+        }
+        const got = await read_document(kind, bytes, {signal, progress: text => (note.textContent = 'Reading ' + text), password: wrong => ask_password(f.name, wrong, signal)});
+        signal.throwIfAborted();
+        if (got.note) toast(`${f.name} ${got.note}.`);
+        return got.text;
+    } catch (e) {
+        if (!signal.aborted) toast(e instanceof Unreadable ? `${f.name} ${e.message}.` : `${f.name} cannot be read.`);
+        return null;
+    } finally {
+        d.reading.splice(d.reading.indexOf(r), 1);
+        show_draft();
+    }
+}
+
+function ask_password(name, wrong, signal) { // null: the user has none
+    const d = $('closed-file');
+    $('closed-title').textContent = `${name} has a password`;
+    $('wrong-password').hidden = !wrong;
+    $('password').value = d.returnValue = '';
+    d.showModal();
+    return new Promise(good => {
+        const stop = () => d.close();
+        signal.addEventListener('abort', stop);
+        d.addEventListener('close', () => {
+            signal.removeEventListener('abort', stop);
+            const p = $('password').value;
+            $('password').value = '';
+            good(d.returnValue === 'open' ? p : null);
+        }, {once: true});
+    });
+}
+
+$('leave-closed').addEventListener('click', () => $('closed-file').close());
 $('attach').addEventListener('click', () => $('files').click());
 $('files').addEventListener('change', async () => {
     await attach([...$('files').files]);

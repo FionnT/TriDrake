@@ -12,6 +12,7 @@ TriDrake is built with clang-cl from Visual Studio. It links against ggml's CPU 
 | ggml's OpenCL library from a newer llama.cpp, commit `e251ff1fd`, with [llama-gpu-long.patch](../third_party/patches/llama-gpu-long.patch) | The GPU's share of the reading. Without it the NPU reads alone, slower on long texts | recommended |
 | Qwen4-35B-A3B as GGUF: we recommend [Tiiny's `Qwen4-35B-A3B-Q4_0-QAT-Pure-Q4_0.gguf`](https://huggingface.co/Tiiny/Qwen4-35B-A3B-Q4_0-QAT-GGUF); [MODELS.md](MODELS.md) says which others fit | The model | always |
 | [Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf](https://huggingface.co/gufo-org/Qwen4-35B-A3B-DFlash2-GGUF) | Drafts | recommended |
+| PDF.js 6.5.438: `scripts\get-pdfjs.ps1` downloads it from npm (9 MB) into `data\pdfjs` and compares its checksum | PDF files on the chat page. It becomes a part of `tridrake.exe` | always |
 | The picture encoder ("mmproj"), see [MODELS.md](MODELS.md#pictures) | Pictures | for pictures |
 
 All DLLs must come from the same llama.cpp commit: they share structures in memory. The one exception is the GPU library. It uses only functions that the older `ggml-base.dll` has too, and `test.ps1 -Gpu -Both` checks its results. See [third_party/README.md](../third_party/README.md) for the terms.
@@ -94,7 +95,7 @@ Start TriDrake with `scripts\tridrake.ps1`, for example `scripts\tridrake.ps1 --
 scripts\release.ps1
 ```
 
-builds everything again from pinned sources, in a folder of its own (`out\release`), runs the unit tests with exactly the libraries that are shipped, and packs `tridrake-<version>-windows-arm64.zip`: the program, GenieX's NPU files, our two libraries with the patches they are built with, Microsoft's runtime, the documents and the licences. It downloads about 400 MB from GitHub: the sources of llama.cpp in two versions, those of OpenCL's headers and loader, and GenieX's package, from which it takes the signed NPU files and the ggml DLLs that belong to them. All are pinned, the sources to a commit and GenieX's package to its checksum. `-Llama`, `-Newer`, `-OpenClHeaders`, `-OpenClLoader` and `-Geniex` take local copies instead. The same script runs on GitHub ([release.yml](../.github/workflows/release.yml)): a tag such as `v0.1.0` makes a draft of a release. Those machines have no NPU, no GPU and no model. So before a draft is published, that very package has to pass its test on a real laptop. Download the ZIP file and its `.sha256` file into one folder, then:
+builds everything again from pinned sources, in a folder of its own (`out\release`), runs the unit tests with exactly the libraries that are shipped, and packs `tridrake-<version>-windows-arm64.zip`: the program, GenieX's NPU files, our two libraries with the patches they are built with, Microsoft's runtime, the documents and the licences. It downloads about 410 MB: from GitHub the sources of llama.cpp in two versions, those of OpenCL's headers and loader, and GenieX's package, from which it takes the signed NPU files and the ggml DLLs that belong to them, and from npm PDF.js. All are pinned, the sources to a commit, GenieX's package and PDF.js to their checksums. `-Llama`, `-Newer`, `-OpenClHeaders`, `-OpenClLoader`, `-Geniex` and `-PdfJs` take local copies instead. The same script runs on GitHub ([release.yml](../.github/workflows/release.yml)): a tag such as `v0.1.0` makes a draft of a release. Those machines have no NPU, no GPU and no model. So before a draft is published, that very package has to pass its test on a real laptop. Download the ZIP file and its `.sha256` file into one folder, then:
 
 ```powershell
 scripts\test.ps1 -Package <the ZIP file>
@@ -108,6 +109,7 @@ It uses nothing from `build\` and none of the DLL folders in `tridrake.local.jso
 |---|---|
 | `this llama.dll lacks TriDrake's additions` | Another `llama.dll` comes first in `npuDlls` |
 | `these folders in cpuDlls do not exist` | Wrong paths in `tridrake.local.json`. Relative paths start at the repository |
+| `PDF.js is not in ...` | Run `scripts\get-pdfjs.ps1` |
 | `no HTP device` | The signed libraries were not found, or the NPU driver is missing |
 | `ggml-opencl.dll was not found, or something it needs` | It is missing from `gpuDlls`, or `ggml-base.dll` is |
 | `this ggml-opencl.dll lacks TriDrake's changes`, then `trying the NPU alone` | The folder of our GPU library is missing, or not the first one in `gpuDlls` |

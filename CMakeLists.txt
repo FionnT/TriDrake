@@ -69,7 +69,7 @@ add_library(tridrake_serve STATIC
     src/serve/page.cpp src/serve/addresses.cpp src/run/settings.cpp)
 # the files of the chat page become texts in the program
 set(PAGE_TEXTS "")
-foreach(f index.html page.css page.js markdown.js icon.svg)
+foreach(f index.html page.css page.js markdown.js documents.js dragons.svg)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS src/serve/page/${f})
     file(READ src/serve/page/${f} PAGE_TEXT)
     string(TOUPPER ${f} PAGE_NAME)
@@ -77,17 +77,36 @@ foreach(f index.html page.css page.js markdown.js icon.svg)
     string(APPEND PAGE_TEXTS "static const char ${PAGE_NAME}[] = R\"page(${PAGE_TEXT})page\";\n")
 endforeach()
 file(CONFIGURE OUTPUT made/serve/page_files.h CONTENT "@PAGE_TEXTS@" @ONLY)
+# so does PDF.js, with which the page reads PDF files, and its tables for Chinese, Japanese and Korean ones
+set(TRIDRAKE_PDFJS "${CMAKE_CURRENT_SOURCE_DIR}/data/pdfjs" CACHE PATH "PDF.js, from scripts/get-pdfjs.ps1")
+file(GLOB PDFJS_FILES CONFIGURE_DEPENDS "${TRIDRAKE_PDFJS}/legacy/build/*.mjs" "${TRIDRAKE_PDFJS}/cmaps/*.bcmap")
+list(LENGTH PDFJS_FILES PDFJS_COUNT)
+if(PDFJS_COUNT LESS 100)
+    message(FATAL_ERROR "PDF.js is not in ${TRIDRAKE_PDFJS}. Run scripts/get-pdfjs.ps1, see docs/BUILDING.md")
+endif()
+set(PDFJS_BYTES "")
+set(PDFJS_TABLE "")
+set(k 0)
+foreach(f ${PDFJS_FILES})
+    get_filename_component(PDFJS_NAME "${f}" NAME)
+    string(APPEND PDFJS_BYTES "static const char PDFJS_${k}[] = {\n#embed \"${f}\"\n};\n")
+    string(APPEND PDFJS_TABLE "    {\"/pdfjs/${PDFJS_NAME}\", {PDFJS_${k}, sizeof PDFJS_${k}}},\n")
+    math(EXPR k "${k} + 1")
+endforeach()
+file(CONFIGURE OUTPUT made/serve/pdfjs_files.h
+    CONTENT "@PDFJS_BYTES@static const struct { const char* path; std::string_view bytes; } PDFJS[] = {\n@PDFJS_TABLE@};\n" @ONLY)
+set_source_files_properties(src/serve/page.cpp PROPERTIES COMPILE_OPTIONS "-Wno-c23-extensions" OBJECT_DEPENDS "${PDFJS_FILES}")
 target_include_directories(tridrake_serve PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/made")
 target_link_libraries(tridrake_serve PUBLIC tridrake_core tridrake_http tridrake_schema iphlpapi)
 
-set(TRIDRAKE_VERSION "0.1.0" CACHE STRING "shown by --check, and in the name of the package")
+set(TRIDRAKE_VERSION "0.2.1" CACHE STRING "shown by --check, and in the name of the package")
 add_executable(tridrake apps/tridrake/main.cpp apps/tridrake/front.cpp apps/tridrake/check.cpp)
 target_link_libraries(tridrake PRIVATE tridrake_serve)
 target_compile_definitions(tridrake PRIVATE TRIDRAKE_VERSION="${TRIDRAKE_VERSION}")
 
 add_executable(tridrake-lab
     apps/lab/main.cpp apps/lab/common.cpp apps/lab/engine_checks.cpp apps/lab/draft_checks.cpp apps/lab/long_context.cpp
-    apps/lab/npu_checks.cpp apps/lab/recovery_checks.cpp apps/lab/npu_read.cpp apps/lab/grow_checks.cpp apps/lab/writer_checks.cpp apps/lab/layer_checks.cpp apps/lab/picture_checks.cpp)
+    apps/lab/npu_checks.cpp apps/lab/repeat_checks.cpp apps/lab/recovery_checks.cpp apps/lab/npu_read.cpp apps/lab/grow_checks.cpp apps/lab/writer_checks.cpp apps/lab/layer_checks.cpp apps/lab/picture_checks.cpp)
 target_include_directories(tridrake-lab PRIVATE apps/lab)
 target_link_libraries(tridrake-lab PRIVATE tridrake_core)
 

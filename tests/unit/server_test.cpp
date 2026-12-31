@@ -187,13 +187,29 @@ TEST(server_shows_a_page_to_people) {
     CHECK(rules.find("connect-src 'self' https://mcp.exa.ai; ") != std::string::npos &&
           rules.find("frame-ancestors 'none'") != std::string::npos);
     CHECK(rules.find("unsafe") == std::string::npos && rules.find("http") == rules.rfind("http"));
-    for (const char* f : {"/page.js", "/markdown.js", "/page.css"}) {
+    for (const char* f : {"/page.js", "/markdown.js", "/documents.js", "/page.css"}) {
         a = c.Get(f);
         CHECK(a && a->status == 200 && a->body.size() > 2000 && a->body.back() == '\n');
         CHECK(a && a->get_header_value("X-Content-Type-Options") == "nosniff");
     }
+    // the icon that the page names is there; the old name is not used again, because browsers still have the old picture under it
+    a = c.Get("/dragons.svg");
+    CHECK(a && a->status == 200 && a->get_header_value("Content-Type") == "image/svg+xml" && a->body.find("#ef390c") != std::string::npos);
+    a = c.Get("/", browser);
+    CHECK(a && a->body.find("rel=\"icon\" href=\"/dragons.svg\"") != std::string::npos);
+    a = c.Get("/icon.svg");
+    CHECK(a && a->status == 404);
     a = c.Get("/favicon.ico");
     CHECK(a && a->status == 200 && a->get_header_value("Content-Type") == "image/svg+xml");
+    // PDF.js is a part of the program, whole and unchanged
+    for (const auto& [f, type, size] : {std::tuple{"/pdfjs/pdf.min.mjs", "text/javascript; charset=utf-8", 537769u},
+                                        {"/pdfjs/pdf.worker.min.mjs", "text/javascript; charset=utf-8", 1327591u},
+                                        {"/pdfjs/UniGB-UCS2-H.bcmap", "application/octet-stream", 0u}}) {
+        a = c.Get(f);
+        CHECK(a && a->status == 200 && a->get_header_value("Content-Type") == type && (size ? a->body.size() == size : a->body.size() > 1000));
+    }
+    a = c.Get("/pdfjs/other.bcmap");
+    CHECK(a && a->status == 404);
     a = c.Get("/other.js");
     CHECK(a && a->status == 404);
     a = c.Get("/", httplib::Headers{{"Accept", "text/html"}, {"Origin", "https://example.com"}});

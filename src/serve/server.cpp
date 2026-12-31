@@ -424,7 +424,7 @@ void Server::Http::set_up(httplib::Server& h) {
            [this](const Request& q, Response& a, const ContentReader& body) { count(q, a, body); });
     h.Get(R"(/v1/models(/.*)?)", [this](const Request& q, Response& a) { models(q, a); });
     h.Get("/health", [](const Request&, Response& a) { send(a, 200, {{"status", "ok"}}); });
-    h.Get(R"(/([a-z]+\.(js|css|svg|ico))?)", [this](const Request& q, Response& a) { page(q, a); });
+    h.Get(R"(/([a-z]+\.(js|css|svg|ico)|pdfjs/[A-Za-z0-9._-]+)?)", [this](const Request& q, Response& a) { page(q, a); });
 }
 
 bool Server::Http::listen(int port) {

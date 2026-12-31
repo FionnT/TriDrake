@@ -1,9 +1,9 @@
 # Makes the package that people download: everything built from pinned sources in a folder of its own, tested, and packed as a ZIP file.
-# usage: release.ps1 [-Version 0.1.0] [-Work out\release] [-Llama <git repository>] [-Newer <git repository or folder>] [-OpenClHeaders ..] [-OpenClLoader ..] [-Geniex <zip>]
-# Without the optional sources it downloads them (about 400 MB). GitHub Actions runs it too: .github/workflows/release.yml
+# usage: release.ps1 [-Version 0.1.0] [-Work out\release] [-Llama <git repository>] [-Newer <git repository or folder>] [-OpenClHeaders ..] [-OpenClLoader ..] [-Geniex <zip>] [-PdfJs <tgz>]
+# Without the optional sources it downloads them (about 410 MB). GitHub Actions runs it too: .github/workflows/release.yml
 # The tests in here use no model, NPU or GPU. `test.ps1 -Package <the ZIP file>` does, on a laptop that has them.
 param([string]$Version = '', [string]$Work = '', [string]$Llama = 'https://github.com/ggml-org/llama.cpp', [string]$Newer = 'https://github.com/ggml-org/llama.cpp',
-    [string]$OpenClHeaders = 'https://github.com/KhronosGroup/OpenCL-Headers', [string]$OpenClLoader = 'https://github.com/KhronosGroup/OpenCL-ICD-Loader', [string]$Geniex = '')
+    [string]$OpenClHeaders = 'https://github.com/KhronosGroup/OpenCL-Headers', [string]$OpenClLoader = 'https://github.com/KhronosGroup/OpenCL-ICD-Loader', [string]$Geniex = '', [string]$PdfJs = '')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot
 . "$root\tests\package\package.ps1"
@@ -76,7 +76,9 @@ Invoke-Tool 'build the GPU library' { cmake --build $gpu --config Release --targ
 
 # ---- TriDrake
 $mine = "$Work\tridrake"
-Invoke-Tool 'configure TriDrake' { cmake -S $root -B $mine -G Ninja -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release "-DTRIDRAKE_LLAMA_SOURCE=$source" "-DTRIDRAKE_LLAMA_BUILD=$built" "-DTRIDRAKE_VERSION=$Version" }
+$library = "$Work\pdfjs"
+if (-not (Test-Path $library)) { & "$PSScriptRoot\get-pdfjs.ps1" -To $library -From $PdfJs | Out-Host }
+Invoke-Tool 'configure TriDrake' { cmake -S $root -B $mine -G Ninja -DCMAKE_CXX_COMPILER=clang-cl -DCMAKE_BUILD_TYPE=Release "-DTRIDRAKE_LLAMA_SOURCE=$source" "-DTRIDRAKE_LLAMA_BUILD=$built" "-DTRIDRAKE_PDFJS=$library" "-DTRIDRAKE_VERSION=$Version" }
 Invoke-Tool 'build TriDrake' { cmake --build $mine --target tridrake tridrake-tests }
 
 # ---- GenieX's libraries for the NPU. Windows only runs NPU code with Microsoft's signature, so these cannot be built here.
