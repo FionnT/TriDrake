@@ -146,7 +146,7 @@ TriDrake reads and writes with the GPU, so other programs that need it may slow 
 
 - Contexts up to 524,288 tokens are tested: texts of 130,106 and 502,892 tokens were read, and all three codes hidden in each were found. Beyond 261,000 tokens the accuracy is not measured.
 - In the long-context mode NPU and GPU together take contexts up to 262,144 tokens; with longer ones the NPU reads alone. `--mode quiet` works with 512K too, but uses more memory: while it read 502,900 tokens, about 6 GB of 48 stayed free for other programs, against 10 GB in the long-context mode.
-- When memory runs low, the NPU stops reading and the CPU takes over, slowly.
+- When memory runs low, the NPU stops reading and the CPU takes over, slowly, until there is enough again.
 - One answer at a time. It takes text and pictures and writes text; no sound, no videos. The server keeps several conversations in memory; in the terminal there is one.
 - Other models and other kinds of chips do not work. Laptops with 32 GB do not have enough memory for this model yet.
 - After the end, a second process without a window needs up to a minute, or two if it had not finished starting, to give back the memory of the NPU. Closing the window is safe at any time. Only do not end that second `tridrake.exe` in Task Manager: the NPU can then stay unusable until Windows restarts.

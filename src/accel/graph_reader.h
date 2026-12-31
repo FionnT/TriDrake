@@ -31,6 +31,8 @@ public:
     bool open(const char* path, int ctx, Model& M) override;
     void close() override;
     bool give(Engine& e, Drafter* d) override;
+    bool give_unfinished(Engine& e, Drafter* d) override;
+    const char* shortage(int tokens, double more = 0) override;
 
     void compute_on(Engine& e) override {
         for (auto& p : parts) p->compute_on(e);

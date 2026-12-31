@@ -122,7 +122,7 @@ if ($Model) {
     Test-Exit 'saved'
 }
 foreach ($reader in @(if ($Npu) { 'npu' }) + @(if ($Gpu) { 'gpu' }) + @(if ($Both) { 'both' }) + @(if ($Split) { 'split' })) {
-    & "$PSScriptRoot\lab.ps1" $reader, 'state=prose;longtext1537', 'talk=longtext3300', 'run=edit/96/0' -Name test -MaxSec 240
+    & "$PSScriptRoot\lab.ps1" $reader, 'state=prose;longtext1537', 'talk=longtext3300', 'memory=longtext3300', 'run=edit/96/0' -Name test -MaxSec 240
     Test-Exit $reader
 }
 if ($Write) {

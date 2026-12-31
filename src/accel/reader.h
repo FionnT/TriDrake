@@ -65,6 +65,14 @@ public:
     // copy the state into the engine (and the draft features into the drafter)
     virtual bool give(Engine& e, Drafter* d) = 0;
 
+    // The same after a read that ended early because memory ran short: the state after the tokens in `seen`, from which the engine reads on. Only our own
+    // graph can do this.
+    virtual bool give_unfinished(Engine&, Drafter*) { return false; }
+
+    // Why there is not enough memory now to read a text of so many tokens; nullptr: there is. Other programs may give it back, so ask again later.
+    // more: GiB that must be free besides
+    virtual const char* shortage(int tokens, double more = 0);
+
     // The engine whose threads compute the experts, if this reader leaves those to the CPU (npu/split_part.h). It is not computing during a read
     // anyway. Before the first read
     virtual void compute_on(Engine&) {}
@@ -131,6 +139,7 @@ public:
     // set by another thread: read() ends between two batches and returns false; `seen` then says how far it got
     const std::atomic<bool>* stop = nullptr;
     bool stopped = false;              // the last read ended that way: no error, the state is good
+    bool short_of_memory = false;      // or because of a shortage(): no error either, and `seen` says what is good
     std::function<void(int)> progress; // called after every batch: so many tokens of the text have been read
 
     // times in ms
@@ -151,7 +160,8 @@ protected:
     // after the last step(): waits for what it has left running; false if that failed
     virtual bool drain() { return true; }
 
-    bool read_batches(const std::vector<int>& all, int want);
+    // How many tokens it has read, or knew: fewer than there are if it was stopped or memory ran short. -1: the state is good for nothing
+    int read_batches(const std::vector<int>& all, int want);
     bool fail(const char* s);
     void failed_to_start(const char* s);
     void start_up(std::function<void()> bring_up); // on `up`

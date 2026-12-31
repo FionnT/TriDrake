@@ -21,6 +21,8 @@ struct PromptReader {
     static constexpr double CPU_MS = 6.3; // measured: ms per token on the CPU
     // A conversation is put aside only if this many tokens would have to be read again. Fewer take less than two seconds.
     static constexpr int WORTH = 1000;
+    // GiB. When memory has run short, the reader waits for this much more than it needs, or it would soon have to stop again.
+    static constexpr double AGAIN = 0.25;
 
     Engine& e;
     Drafter* d;                               // may be nullptr
@@ -75,6 +77,9 @@ private:
     void remember(bool shared);
     int in_common(const std::vector<int>& all) const; // with another conversation, in tokens
     std::deque<int> stops(const std::vector<int>& all, int instructions, int from) const;
+    bool waits = false; // the reader, until there is enough memory for it
+    bool reader_can(int tokens);
+
     bool go_back(const std::vector<int>& all); // to the last mark that this text shares with the engine's
     void change_conversation(const std::vector<int>& all);
     void put_aside(); // the engine's conversation; the engine keeps it too

@@ -48,59 +48,74 @@ int Reader::known(const std::vector<int>& seen, const std::vector<int>& all, int
     return goes_on && overwritten_from >= (int) seen.size() ? (int) seen.size() : 0;
 }
 
+const char* Reader::shortage(int, double more) {
+    MEMORYSTATUSEX m{};
+    m.dwLength = sizeof m;
+    GlobalMemoryStatusEx(&m);
+    return m.ullAvailPhys / 1073741824. < min_free + more ? "memory is running low" : nullptr;
+}
+
 bool Reader::read(const std::vector<int>& all, int want) {
-    stopped = false;
+    stopped = short_of_memory = false;
     if (!ready()) return false; // `err` says why
     if (broken) return fail("broken on purpose, for a test");
     Session::Use use(session);
     if (halting) return fail("the program ends");
     const Awake awake;
     const double t = now_ms();
-    bool good = read_batches(all, want);
-    if (!drain()) good = stopped = false;
-    if (!good && !stopped) seen.clear(); // the state is somewhere behind it
+    int good = read_batches(all, want);
+    if (!drain()) {
+        good = -1;
+        stopped = false;
+    }
+    if (good < 0)
+        seen.clear();
+    else { // the next read goes on from here
+        seen.assign(all.begin(), all.begin() + good);
+        if (user) user->wrote_from = INT_MAX;
+    }
     read_ms = now_ms() - t;
-    return good;
+    return good == (int) all.size();
 }
 
-bool Reader::read_batches(const std::vector<int>& all, int want) {
+int Reader::read_batches(const std::vector<int>& all, int want) {
     const int n = (int) all.size();
     int i = known(all);
     if (!i) clear();
-    if (!can_hold(n) || !spread(i, n)) return false;
+    if (!can_hold(n)) return short_of_memory ? i : -1;
+    if (!spread(i, n)) return -1;
     const double t = now_ms();
     featn = 0;
     for (auto& f : feat) f.clear();
     while (i < n) {
-        if (halting || (stop && *stop)) { // the next read goes on from here
-            seen.assign(all.begin(), all.begin() + i);
-            featn = 0;
-            if (user) user->wrote_from = INT_MAX;
+        if (halting || (stop && *stop)) {
             stopped = true;
-            return false;
+            return i;
         }
-        if (!room_to_read(i, n)) return false;
+        if (!room_to_read(i, n)) return short_of_memory ? i : -1;
         const int k = std::min(batch, n - i); // after that, because without the NPU the batches are shorter
-        MEMORYSTATUSEX memory{};
-        memory.dwLength = sizeof memory;
-        GlobalMemoryStatusEx(&memory);
-        const double free = memory.ullAvailPhys / 1073741824.;
-        if (free < min_free) return fail("stopped reading: memory is running low");
+        if (const char* s = Reader::shortage(n)) {
+            short_of_memory = true;
+            fail(s);
+            return i;
+        }
         const int features = std::clamp(i + k - (n - want), 0, k);
-        if (!step(all, i, k, features)) return false;
+        if (!step(all, i, k, features)) return -1;
         if (getenv("TRIDRAKE_TRACE")) {
             SYSTEMTIME c;
             GetLocalTime(&c);
-            fprintf(stderr, "  %02d:%02d:%02d %s batch of %d%s done at %.0f ms, %.1f GiB were free before it\n",
-                    c.wHour, c.wMinute, c.wSecond, name, k, features ? " with features" : "", now_ms() - t, free);
+            MEMORYSTATUSEX m{};
+            m.dwLength = sizeof m;
+            GlobalMemoryStatusEx(&m);
+            fprintf(stderr, "  %02d:%02d:%02d %s batch of %d%s done at %.0f ms, %.1f GiB are free\n", c.wHour,
+                    c.wMinute, c.wSecond, name, k, features ? " with features" : "", now_ms() - t,
+                    m.ullAvailPhys / 1073741824.);
         }
         featn += features;
         i += k;
         if (progress) progress(i);
     }
-    seen = all;
-    if (user) user->wrote_from = INT_MAX;
-    return true;
+    return n;
 }
 
 void Reader::give_features(Drafter& d) const {

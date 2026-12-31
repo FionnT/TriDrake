@@ -115,12 +115,14 @@ int GraphReader::layers_at(int rows) const {
     return keep < parts.back()->cpu_prefix ? -1 : keep;
 }
 
+static constexpr const char* NO_ROOM = "other programs use too much graphics memory for a longer cache";
+
 bool GraphReader::make_room(int tokens) {
     if (tokens <= rows()) return true;
     if (!ready() || !gather()) return false;
     if (tokens > parts.back()->state.most) return fail("the text does not fit into the context");
     const int want = size_for(tokens), layers = layers_at(want);
-    if (layers < 0) return fail("other programs use too much graphics memory for a longer cache");
+    if (layers < 0) return fail(NO_ROOM);
     return resize(want, layers);
 }
 
@@ -128,8 +130,16 @@ bool GraphReader::can_hold(int tokens) {
     if (tokens <= rows()) return true;
     if (!ready()) return false;
     if (tokens > parts.back()->state.most) return fail("the text does not fit into the context");
-    if (layers_at(size_for(tokens)) < 0) return fail("other programs use too much graphics memory for a longer cache");
-    return true;
+    if (layers_at(size_for(tokens)) >= 0) return true;
+    short_of_memory = true;
+    return fail(NO_ROOM);
+}
+
+const char* GraphReader::shortage(int tokens, double more) {
+    if (const char* s = Reader::shortage(tokens, more)) return s;
+    if (const char* s = parts.back()->trouble()) return s;
+    const bool grows = tokens > rows() && tokens <= parts.back()->state.most;
+    return grows && layers_at(size_for(tokens)) < 0 ? NO_ROOM : nullptr;
 }
 
 bool GraphReader::room_to_read(int read, int tokens) {
@@ -316,7 +326,10 @@ std::shared_ptr<const Positions> GraphReader::positions(const int* text, int n) 
 }
 
 bool GraphReader::step(const std::vector<int>& all, int pos, int n, int features) {
-    if (const char* s = parts.back()->trouble()) return fail(s);
+    if (const char* s = parts.back()->trouble()) {
+        short_of_memory = true;
+        return fail(s);
+    }
     leave_if_asked("reading");
     Inputs x;
     if (next.valid()) x = next.get();
@@ -376,8 +389,15 @@ bool GraphReader::drain() {
     for (auto& f : behind)
         if (const char* e = f.get(); e && !s) s = e;
     behind.clear();
-    if (!s) s = parts.back()->trouble();
-    return s ? fail(s) : true;
+    if (s) {
+        short_of_memory = false; // this is worse
+        return fail(s);
+    }
+    s = parts.back()->trouble(); // then the last batch may be nonsense
+    if (!s) return true;
+    const bool said = short_of_memory;
+    short_of_memory = true;
+    return said ? false : fail(s);
 }
 
 bool GraphReader::own(const std::vector<int>& t, int to, const std::function<void(int, const float*)>& each) {
@@ -509,17 +529,22 @@ bool GraphReader::give_back(Engine& e) {
 
 // This works too if the reader has failed after the read, while it made room for the answer: what it has read is not touched by that.
 bool GraphReader::give(Engine& e, Drafter* d) {
+    if (logits.empty()) return fail("no logits");
+    if (!give_unfinished(e, d)) return false;
+    memcpy(e.logits.p, logits.data(), N_VOCAB * sizeof(float));
+    e.next[0] = int(std::max_element(logits.begin(), logits.end()) - logits.begin());
+    e.nextv[0] = logits[e.next[0]];
+    return true;
+}
+
+bool GraphReader::give_unfinished(Engine& e, Drafter* d) {
     Session::Use use(session);
     const int n = (int) seen.size();
     if (n < 1 || n > e.ctx || n > rows()) return fail("the text does not fit into the engine's context");
     if (user && user->wrote_from < n) return fail("the engine has overwritten the text");
-    if (logits.empty()) return fail("no logits");
     double t = now_ms();
     save_ms = 0;
     hand_over(e);
-    memcpy(e.logits.p, logits.data(), N_VOCAB * sizeof(float));
-    e.next[0] = int(std::max_element(logits.begin(), logits.end()) - logits.begin());
-    e.nextv[0] = logits[e.next[0]];
     fill_ms = now_ms() - t;
 
     t = now_ms();

@@ -60,6 +60,7 @@ split <job=arguments> ...       the same with the experts on the CPU and everyth
   waiting=<text>                (first job, TRIDRAKE_WRITE=gpu TRIDRAKE_ROWS=4096) a conversation that waits while the engine moves into the GPU's cache
   beginning=<text>              two texts with the same beginning, and then that alone
   rowsmissing=<text>            the SSD fails for a moment, or while a text is read, or in the middle of the answer
+  memory=<text>                 RAM or graphics memory run short for a while: the CPU goes on, and the reader comes back
   draftfails=<text[:split];...>/<n>  (TRIDRAKE_WRITE=gpu) the draft model fails on the GPU in the middle of an answer
   room=<GiB>[:<buffers>]        a large cache in NPU memory next to the weights
   versus=<gguf>@<text[:split,...];...>[@<file>]  a second draft model, as above, with states read by the NPU
@@ -93,6 +94,7 @@ static int one_npu_job(NpuBench b, const std::string& k, const std::string& v) {
     if (k == "beginning") return npu_beginning(b, v);
     if (k == "draftfails") return npu_draft_fails(b, names, n);
     if (k == "rowsmissing") return npu_rows_missing(b, v);
+    if (k == "memory") return npu_memory(b, v);
     if (k == "grow") return npu_grow(b, v);
     if (k == "versus") return npu_versus(b, v);
     if (k == "repeat") return npu_repeat(b, v);

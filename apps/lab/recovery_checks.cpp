@@ -267,4 +267,112 @@ int npu_rows_missing(NpuBench b, const std::string& nm) {
     return bad;
 }
 
+// Memory runs short and comes back. That is no failure: the CPU goes on from what has been read, and the same PromptReader lets the reader read again, even
+// in the middle of a text. min_free makes RAM scarce, graphics_room_taken graphics memory. What was read before that ran out is not to be trusted.
+int npu_memory(NpuBench b, const std::string& nm) {
+    Engine& e = b.e;
+    Drafter& d = b.d;
+    Reader& r = b.r;
+    constexpr int BATCH = 512, LONG = BATCH + 600, NEXT = 400, WRITE = 32;
+    const auto t = load<int>(b.ref + "/" + nm + ".ids");
+    if (!r.takes() || t.size() < LONG + NEXT || e.ctx < LONG + NEXT + 2 * WRITE) return 1;
+    const std::vector<int> text(t.begin(), t.begin() + LONG);
+    const int usual_batch = r.batch;
+    const double usual = r.min_free;
+    int bad = 0;
+
+    struct Answer {
+        std::vector<float> scores;
+        std::vector<int> ids;
+    };
+
+    auto answer = [&] {
+        Answer a;
+        a.scores.assign(e.logits.p, e.logits + N_VOCAB);
+        a.ids = generate(e, &d, e.next[0], WRITE).ids;
+        return a;
+    };
+    auto start = [&] {
+        r.clear();
+        e.reset();
+        d.reset();
+        d.choose(32768);
+        r.batch = BATCH;
+    };
+    // The first batch by the reader, the rest by the CPU, without any shortage: as two texts, and as one whose reading is stopped there. These two may differ a
+    // little, because the end of a text also needs scores, and with the experts on the CPU the NPU then rounds the last layer's keys and values
+    // differently: by 1%, and both are equally far from the CPU's own. What memory runs short in must be the same as the second to the bit.
+    PromptReader first{e, &d, &r}, rest{e, &d, nullptr};
+    start();
+    first.read({text.begin(), text.begin() + BATCH});
+    rest.read(text);
+    const Answer two_texts = answer();
+    start();
+    std::atomic<bool> stop{false};
+    r.stop = &stop;
+    r.progress = [&](int) {
+        stop = true;
+    };
+    const bool stopped = !r.read(text, Drafter::WINDOW) && r.stopped && r.give_unfinished(e, &d);
+    r.stop = nullptr;
+    r.progress = {};
+    rest.read(text);
+    const Answer planned = answer();
+    const double apart = relative_error(planned.scores.data(), two_texts.scores.data(), N_VOCAB);
+    bad += !stopped || apart > 0.02;
+    printf("  read up to there on purpose: as a text of its own and stopped, scores differ by %.4f: %s\n", apart,
+           verdict(stopped && apart <= 0.02));
+    for (const char* const what : {"RAM", "graphics memory", "RAM and graphics memory"}) {
+        const bool ram = *what == 'R', graphics = !ram || what[3];
+        auto scarce = [&](bool yes) {
+            if (graphics) graphics_room_taken = yes ? 1000 : 0;
+            if (ram) r.min_free = yes ? 1000 : usual;
+        };
+        for (const int back_at : {0, LONG, BATCH + 128}) { // 0: there is none from the start; LONG: not before the end
+            if (ram && graphics && back_at != LONG) continue;
+            start();
+            PromptReader P{e, &d, &r};
+            bool gone = !back_at;
+            scarce(gone);
+            P.progress = [&](int n) {
+                gone |= n >= BATCH;
+                if (back_at) scarce(gone && n < back_at);
+            };
+            P.read(text);
+            P.progress = {};
+            scarce(false);
+            const int fast = P.fast, cpu = P.cpu;
+            const Answer now = answer();
+            // the next message, to the same PromptReader
+            std::vector<int> more = text;
+            more.insert(more.end(), now.ids.begin(), now.ids.end());
+            more.insert(more.end(), t.begin() + LONG, t.begin() + LONG + NEXT);
+            P.read(more);
+            const bool returned = P.r && P.fast >= NEXT && !P.cpu;
+            bool good = returned && fast + cpu == LONG;
+            if (!back_at)
+                good &= !fast;
+            else if (back_at < LONG)
+                good &= fast == LONG - cpu && cpu == (graphics ? back_at : back_at - BATCH);
+            else if (graphics)
+                good &= !fast;
+            else
+                good &= fast == BATCH && now.scores == planned.scores && now.ids == planned.ids;
+            const double off = relative_error(now.scores.data(), planned.scores.data(), N_VOCAB);
+            good &= off < 0.35; // CPU and reader round differently
+            bad += !good;
+            printf(
+                "  %s is short %s: %d tokens read by the reader, %d by the CPU, scores differ by %.4f; next message: "
+                "%d and %d: %s\n",
+                what,
+                !back_at         ? "from the start"
+                : back_at < LONG ? "for a while"
+                                 : "after the first batch",
+                fast, cpu, off, P.fast, P.cpu, verdict(good));
+        }
+    }
+    r.batch = usual_batch;
+    return bad;
+}
+
 } // namespace tridrake::lab

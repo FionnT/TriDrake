@@ -176,6 +176,15 @@ void PromptReader::rest() {
     if (r && r->shares_cache(e)) r->make_room(std::min(e.n + ANSWER, e.ctx)); // now nobody waits for it
 }
 
+// Is there enough memory for the reader now? With reader_only its own error is wanted.
+bool PromptReader::reader_can(int tokens) {
+    if (reader_only) return true;
+    const char* const why = r->shortage(tokens, waits ? AGAIN : 0);
+    if (why && !waits) fprintf(stderr, "%s: %s; the CPU reads until there is more\n", r->name, why);
+    waits = why;
+    return !why;
+}
+
 bool PromptReader::read(const std::vector<int>& all, int instructions) {
     if (r) r->engine_works(true); // call rest() when the answer is written
     const double t0 = now_ms();
@@ -205,13 +214,14 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
         return problem.empty();
     };
     if (!seen(i)) return false;
+    int cpu_until = 0; // after a shortage the CPU reads at least this far, so that there is always progress
     while (i < n) {
         if (stop && *stop) return false;
         // the reader may have come further in an earlier try
         while (!on_the_way.empty() && on_the_way.front() <= (r ? std::max(i, r->known(all)) : i))
             on_the_way.pop_front();
         const int goal = on_the_way.empty() ? n : on_the_way.front();
-        if (r && r->ready() && can_read && reader_cost(all) < cpu_cost(n - i)) {
+        if (r && r->ready() && can_read && i >= cpu_until && reader_cost(all) < cpu_cost(n - i) && reader_can(n)) {
             e.team.idle();
             if (!r->shares_cache(e))
                 shelf.make_room(INT_MAX); // the engine is about to give up its own cache for the reader's
@@ -266,8 +276,23 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
                 fprintf(stderr, "the %s failed\n", r->name);
                 return false;
             }
-            fprintf(stderr, "the %s failed; the CPU reads on its own from here\n", r->name);
-            r = nullptr;
+            if (!read && r->short_of_memory) {
+                fputs("the CPU reads until there is more\n", stderr);
+                waits = true;
+                // What it has read is not lost, unless the graphics memory ran out.
+                const int got = (int) r->seen.size();
+                cpu_until = std::max(took ? i : 0, got) + 1;
+                if (got > (took ? i : 0) && r->give_unfinished(e, d)) {
+                    fast += got - had;
+                    fast_on = r->name;
+                    i = got;
+                    same = true;
+                    continue;
+                }
+            } else {
+                fprintf(stderr, "the %s failed; the CPU reads on its own from here\n", r->name);
+                r = nullptr;
+            }
             if (took && !read) continue;
             fresh();
             i = kept = 0;
