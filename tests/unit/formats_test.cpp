@@ -186,7 +186,7 @@ TEST(converted_rows_keep_their_values) {
         }
 }
 
-// The NPU reads hyper-connections in 8 bits. Numbers from -8 to 7 are exact there too, but its sums then keep too few digits (model/formats.cpp).
+// Hyper-connections have 8 bits. Numbers from -8 to 7 are exact there too, but the NPU's library rounds them once more (model/formats.cpp).
 TEST(small_numbers_are_spread_over_all_eight_bits) {
     auto widened = [](float scale, int first) { // 32 numbers of 4 bits, `first` and then one more each time, up to 7
         uint8_t in[18], out[34];

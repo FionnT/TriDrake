@@ -1,4 +1,5 @@
 // Model files that are damaged or of another model, and an SSD that fails (model/weights.h)
+#include "accel/weights.h"
 #include "base/wide.h"
 #include "draft/drafter.h"
 #include "model/ngram.h"
@@ -114,8 +115,9 @@ Weights whole() {
     return w;
 }
 
-// What Model::problem says about these weights in two files, the table in the second one. cut: so many bytes are missing at the end of each
-std::string problem_of(const Weights& w, std::pair<uint64_t, uint64_t> cut = {}, size_t words = N_VOCAB) {
+// Calls f with a model of these weights in two files, the table in the second one. cut: so many bytes are missing at the end of each
+template <class F>
+auto with_model(const Weights& w, F&& f, std::pair<uint64_t, uint64_t> cut = {}, size_t words = N_VOCAB) {
     Header parts[2];
     for (const auto& [name, x] : w) parts[name == TABLE].add(name, x);
     std::vector<const char*> vocabulary(words, "word");
@@ -124,10 +126,15 @@ std::string problem_of(const Weights& w, std::pair<uint64_t, uint64_t> cut = {},
     for (int k = 0; k < 2; ++k) {
         gguf_context* const g = parts[k].g;
         const uint64_t size = parts[k].bytes() - (k ? cut.second : cut.first);
-        m->files.push_back({g, nullptr, "part " + std::to_string(k + 1), nullptr, size, nullptr});
+        m->files.push_back({g, nullptr, "part " + std::to_string(k + 1), parts[k].shapes, size, nullptr});
         for (int64_t i = 0; i < gguf_get_n_tensors(g); ++i) m->where[gguf_get_tensor_name(g, i)] = {k, i};
     }
-    return m->problem();
+    return f(*m);
+}
+
+// what Model::problem says about it
+std::string problem_of(const Weights& w, std::pair<uint64_t, uint64_t> cut = {}, size_t words = N_VOCAB) {
+    return with_model(w, [](const Model& m) { return m.problem(); }, cut, words);
 }
 
 bool has(const std::string& text, const std::string& part) {
@@ -159,6 +166,29 @@ TEST(files_of_the_model_are_accepted_in_all_their_forms) {
     w["blk.8.ffn_down_exps.weight"].type = GGML_TYPE_IQ3_S;
     w["blk.40.nextn.eh_proj.weight"] = {GGML_TYPE_Q5_K, {4096, 2048}};
     CHECK(problem_of(w) == "");
+}
+
+TEST(matrices_that_get_eight_bits_on_the_gpu_are_counted) {
+    Weights w = whole();
+    CHECK(with_model(w, DeviceWeights::widened_gb) == 0);
+    for (auto& [name, x] : w)
+        if (x.type == GGML_TYPE_Q8_0) x.type = GGML_TYPE_Q4_0;
+    CHECK(with_model(w, DeviceWeights::widened_gb) == 0);
+    auto widened =
+        [&](const char*
+                eight) { // if only these have 8 bits; in millions of weights, for which it takes 34 instead of 18 bytes for 32
+            Weights some = w;
+            for (auto& [name, x] : some)
+                if (has(name, eight)) x.type = GGML_TYPE_Q8_0;
+            return with_model(some, DeviceWeights::widened_gb) * 1e3 / 16 * 32;
+        };
+    auto same = [](double a, double b) {
+        return std::abs(a - b) < 1e-6;
+    };
+    CHECK(same(widened("attn_k.weight"),
+               10 * 2048 * (8192 + 512) / 1e6));                 // queries and values follow the keys in all 10 layers
+    CHECK(same(widened("attn_qkv_gate"), 30 * 2048 * 64 / 1e6)); // the small matrix follows the large one in all 30,
+    CHECK(widened("ssm_beta_alpha") == 0);                       // but not the large one the small one
 }
 
 TEST(a_weight_of_the_wrong_size_or_format_is_named) {

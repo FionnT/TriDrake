@@ -79,6 +79,7 @@ The GPU programs for Q4_K, Q5_K, Q6_K and Q8_0 tiles read at least as fast as fr
 
 - **Pairs.** The GPU fetches lines of 128 bytes, and every second tile of 576 bytes begins in the middle of one. So weights that only the GPU and the CPU read lie in pairs of tiles: the numbers of both, then the scales of both (`pair_up` in `src/math/tiles.h`). The NPU knows only the plain form, so layers that it may borrow keep that.
 - **If a file mixes Q4_0 and Q4_1** outside the experts, all of those matrices keep a minimum, because the GPU's programs take one form.
+- **If a file mixes 4 and 8 bits** outside the experts, matrices that one of the writer's programs takes together all get 8 bits. The small `ssm_beta_alpha` is an exception since 31 December: it has a program of its own if it has 8 bits and `attn_qkv_gate`, 200 times larger, has 4. With HexaDragon RSI-80 a pass of four tokens takes 41.0 instead of 43.4 ms and a pass of one 28.9 instead of 31.2, with the same accuracy, and `--check` reads 748 instead of 678 tokens/s, because the NPU has room for 15 layers instead of 13 [M]. Files with only one of the two formats run the same programs as before.
 - **For whoever changes `gemm_tiles.cl`:** choosing a row's scale with `?:` instead of `select()` made the product 1.4 times as long, with the same result.
 
 | Tiiny's model, former tiles and new ones by turns [M] | Former | New |

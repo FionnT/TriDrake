@@ -50,6 +50,16 @@ std::string file_for(const std::string& ref, const std::string& text) {
     return "out/layers/" + std::filesystem::path(ref).filename().string() + "-" + text + ".bin";
 }
 
+// How much of y there is in x: below 1 if x is too small everywhere, which costs more than the same error without a direction
+double gain(const std::vector<float>& x, const std::vector<float>& y) {
+    double both = 0, own = 0;
+    for (size_t i = 0; i < y.size(); ++i) {
+        both += double(x[i]) * y[i];
+        own += double(y[i]) * y[i];
+    }
+    return both / own;
+}
+
 // the last tokens of a convolution's input, oldest first
 std::vector<float> ring_rows(const float* ring, int n, int tokens) {
     std::vector<float> x;
@@ -262,6 +272,7 @@ int layers_on(bool gpu, const Model& M, const std::string& ref, const std::strin
                 const auto& y = want(at(k, l));
                 const double r = relative_error(it->second.data(), y.data(), y.size());
                 printf(" %s %.4f", k, r);
+                if (strcmp(k, "l_last")) printf(" (x %.3f)", gain(it->second, y));
                 if (!(r < 0.2)) bad = 1;
             }
             printf(" | state:");

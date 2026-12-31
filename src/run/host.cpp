@@ -128,19 +128,19 @@ bool Host::open_reader(const HostOptions& o) {
         for (int l = 0; l < N_LAYER; ++l) weights.push_back(M.shared_gb(l, l + 1) / GIB);
         // the index of the whole context is there from the start: 128 numbers of 16 bits for four tokens and layer
         const int first = o.first_rows ? std::min(o.context, o.first_rows) : o.context;
-        const double cache = cache_gb(first), index = (o.context - first) * 0.64e3 / 1e9;
+        const double cache = cache_gb(first), index = (o.context - first) * 0.64e3 / 1e9,
+                     free = room.limit - room.used - (index + DeviceWeights::widened_gb(M)) / GIB;
         if (o.hybrid) {
             // Require the full 27/13 reader. Layers 0..13 have only one mapping.
-            const int fit = layers_for_npu(room.limit - room.used - index / GIB, weights, cache / GIB,
-                                           o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT, CPU_PREFIX);
+            const int fit =
+                layers_for_npu(free, weights, cache / GIB, o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT, CPU_PREFIX);
             if (fit < BEST_SPLIT || npu_layers != BEST_SPLIT) {
                 fprintf(stderr, "hybrid needs 27 NPU layers, budget allows %d\n", fit);
                 return false;
             }
             fprintf(stderr, "hybrid reader 27/13, writer 14 CPU / 26 GPU\n");
         } else if (!o.npu_layers)
-            npu_layers = layers_for_npu(room.limit - room.used - index / GIB, weights, cache / GIB,
-                                        o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT);
+            npu_layers = layers_for_npu(free, weights, cache / GIB, o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT);
         if (!npu_layers) {
             fputs("there is no room for the NPU next to a GPU that writes: the GPU reads alone. Closing other programs "
                   "or a smaller model makes room\n",

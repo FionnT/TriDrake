@@ -102,6 +102,7 @@ private:
 
     std::set<int> forms; // of the matrices outside the experts: DENSE in writer.cl
     int bits_of(const ggml_tensor* tiles) const;
+    int form_of(const ggml_tensor* t) const;
     bool halved = false;
     uint16_t* routers = nullptr; // the router's weights in 16 bits, [layer][expert][N_EMBD], if that is exact
     std::set<std::string> names;

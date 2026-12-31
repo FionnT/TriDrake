@@ -100,8 +100,8 @@ bool read_block(ggml_type type, const uint8_t* row, int k, Block& b) {
     }
 }
 
-// The largest power of two by which these numbers can be multiplied, and the scale divided, without an error in 8 bits. The NPU rounds its sums as if
-// the weights used all 8 bits: numbers from -8 to 7 lose most of their precision there, and a text read that way is nearly useless.
+// The largest power of two by which these numbers can be multiplied, and the scale divided, without an error in 8 bits. The NPU's library brings the
+// weights of a row to one scale, in 8 bits again, and rounds them: of numbers from -8 to 7 little is left then, and a text read that way is useless.
 int room_above(const Block& b) {
     const auto [least, most] = std::minmax_element(b.q, b.q + 32);
     int up = 1;

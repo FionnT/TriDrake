@@ -29,6 +29,9 @@ public:
     void release();
     void abandon(); // forgets the memory without giving it back
 
+    // GB that a GPU that writes needs beyond Model::shared_gb(), because some matrices of 4 bits have to get 8 there (Device::alike)
+    static double widened_gb(const Model& M);
+
     ggml_tensor* get(const std::string& name) const; // nullptr if it was not loaded
     ggml_tensor* get(int layer, const char* name) const;
     std::map<std::string, Model::TilesAt> experts() const; // their tiles, by name

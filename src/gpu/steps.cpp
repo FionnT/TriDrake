@@ -154,16 +154,23 @@ int GpuSteps::bits_of(const ggml_tensor* t) const {
                                        : 0;
 }
 
+// the DENSE that this one of those matrices needs
+int GpuSteps::form_of(const ggml_tensor* t) const {
+    return four_bits(t) ? bits_of(t) : 8;
+}
+
 const char* GpuSteps::program(const std::string& name) {
     return names.insert(name).first->c_str();
 }
 
 std::vector<std::string> GpuSteps::formats(std::string& lines) {
-    bool experts8 = false, halves = true;
+    bool experts8 = false, halves = true, apart = false;
     std::set<std::string> experts;
     for (int l = first; l < N_LAYER; ++l) {
         for (const char* name : DENSE)
-            if (const ggml_tensor* t = W.get(l, name)) forms.insert(four_bits(t) ? bits_of(t) : 8);
+            if (const ggml_tensor* t = W.get(l, name)) forms.insert(form_of(t));
+        if (const ggml_tensor *qkv = W.get(l, "attn_qkv.weight"), *ba = W.get(l, "ssm_beta_alpha.weight"); qkv && ba)
+            apart |= form_of(qkv) != form_of(ba);
         halves = halves && half_empty(W.get(l, "ffn_gate_inp.weight"));
         const ggml_tensor *gate = W.get(l, "ffn_gate_exps.weight"), *up = W.get(l, "ffn_up_exps.weight"),
                           *down = W.get(l, "ffn_down_exps.weight");
@@ -183,6 +190,7 @@ std::vector<std::string> GpuSteps::formats(std::string& lines) {
     if (halves) rest += " -DROUTER16";
     halved = halves;
     if (experts8) rest += " -DEXPERT8";
+    if (apart) rest += " -DBETA_ALPHA";
     std::vector<std::string> sets;
     for (int form : forms) sets.push_back(" -DDENSE=" + std::to_string(form) + rest);
     return sets;
@@ -227,8 +235,7 @@ void GpuSteps::sequence(int T) {
         };
         // Before a program that multiplies with one of DENSE. All that it takes have the same number of bits (DeviceWeights).
         auto set_for = [&](const char* name) {
-            const ggml_tensor* t = get(l, name);
-            P.set = (int) std::distance(forms.begin(), forms.find(four_bits(t) ? bits_of(t) : 8));
+            P.set = (int) std::distance(forms.begin(), forms.find(form_of(get(l, name))));
         };
         const void *attn_norm = data(l, "hc_attn_norm.weight"), *ffn_norm = data(l, "hc_ffn_norm.weight"),
                    *next_norm =
@@ -260,10 +267,15 @@ void GpuSteps::sequence(int T) {
         } else {
             float *k2 = ks + size_t(l) * KEPT * 16 * DIM, *d2 = ds + size_t(l) * KEPT * HEADS * DIM,
                   *a2 = as + size_t(l) * KEPT * HEADS;
+            const bool apart = form_of(get(l, "attn_qkv.weight")) != form_of(get(l, "ssm_beta_alpha.weight"));
             set_for("attn_qkv.weight");
-            add("qkv", 386, ALWAYS, w, tiles("attn_qkv.weight"), tiles("attn_gate.weight"),
+            add("qkv", apart ? 384 : 386, ALWAYS, w, tiles("attn_qkv.weight"), tiles("attn_gate.weight"),
                 tiles("ssm_beta_alpha.weight"), xq, xd, ring + size_t(l) * RING * CONV, data(l, "ssm_conv1d.weight"),
                 now, y, z, ba);
+            if (apart) {
+                set_for("ssm_beta_alpha.weight");
+                add("beta_alpha", 2, ALWAYS, w, tiles("ssm_beta_alpha.weight"), xq, xd, ba);
+            }
             P.set = 0;
             add("units", 16, ALWAYS, y, now, ba, data(l, "ssm_dt.bias"), data(l, "ssm_a"), q, k2, a2, terms);
             add("recur", 128, ALWAYS, S.delta[l]->data, now, k2, d2, a2, terms, q, y, z, data(l, "ssm_norm.weight"), oq,
