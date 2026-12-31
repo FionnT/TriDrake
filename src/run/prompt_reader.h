@@ -24,7 +24,10 @@ struct PromptReader {
 
     Engine& e;
     Drafter* d;                               // may be nullptr
-    Reader* r;                                // may be nullptr; set to nullptr when it fails
+    // may be nullptr. When it fails it is left out for the rest of this text only, because the reason may pass: memory that was
+    // short, or another program that had taken the graphics memory. A reader that did not start is dropped, it never comes back.
+    Reader* r;
+    bool r_failed = false; // this text: the reader failed, so the CPU reads the rest of it
     int shortlist = 32768;                    // how many token ids the drafter may choose from
     bool reader_only = false, failed = false; // measurements: its error must not turn into a slow CPU read
 

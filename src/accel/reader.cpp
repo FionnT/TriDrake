@@ -48,6 +48,14 @@ int Reader::known(const std::vector<int>& seen, const std::vector<int>& all, int
     return goes_on && overwritten_from >= (int) seen.size() ? (int) seen.size() : 0;
 }
 
+// free physical memory, in GiB: below Reader::min_free a batch must not start, and a text must not begin either
+static double free_gib() {
+    MEMORYSTATUSEX memory{};
+    memory.dwLength = sizeof memory;
+    GlobalMemoryStatusEx(&memory);
+    return memory.ullAvailPhys / 1073741824.;
+}
+
 bool Reader::read(const std::vector<int>& all, int want) {
     stopped = false;
     if (!ready()) return false; // `err` says why
@@ -56,6 +64,8 @@ bool Reader::read(const std::vector<int>& all, int want) {
     if (halting) return fail("the program ends");
     const Awake awake;
     const double t = now_ms();
+    // Before any layer moves: a text begun under low memory would stop at its first batch anyway, with the layers already spread out.
+    if (free_gib() < min_free) return fail("stopped reading: memory is running low");
     bool good = read_batches(all, want);
     if (!drain()) good = stopped = false;
     if (!good && !stopped) seen.clear(); // the state is somewhere behind it
@@ -81,10 +91,7 @@ bool Reader::read_batches(const std::vector<int>& all, int want) {
         }
         if (!room_to_read(i, n)) return false;
         const int k = std::min(batch, n - i); // after that, because without the NPU the batches are shorter
-        MEMORYSTATUSEX memory{};
-        memory.dwLength = sizeof memory;
-        GlobalMemoryStatusEx(&memory);
-        const double free = memory.ullAvailPhys / 1073741824.;
+        const double free = free_gib();
         if (free < min_free) return fail("stopped reading: memory is running low");
         const int features = std::clamp(i + k - (n - want), 0, k);
         if (!step(all, i, k, features)) return false;

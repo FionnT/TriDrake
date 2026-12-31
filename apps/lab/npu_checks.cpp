@@ -688,6 +688,24 @@ int npu_talk(NpuBench b, const std::string& nm) {
     r.broken = false;
     bad += ids[0] != ids[1];
     printf("  when the reader fails, the text is %s\n", ids[0] == ids[1] ? "the same as without it" : "DIFFERENT");
+    // The server keeps one PromptReader for every conversation, so a reader that failed for a reason that may pass has to be asked
+    // again for the next text. Only a reader that did not start is dead for good.
+    {
+        const std::vector<int> a(t.begin(), t.begin() + 300), b(t.begin() + 1000, t.begin() + 1600);
+        r.clear();
+        e.reset();
+        d.reset();
+        r.broken = true;
+        PromptReader P{e, &d, &r};
+        P.read(a);
+        const bool left_out = P.r_failed && !P.fast && P.cpu == (int) a.size();
+        r.broken = false;
+        P.read(b);
+        const bool again = !P.r_failed && P.fast == (int) b.size() && !P.cpu;
+        bad += !(left_out && again);
+        printf("  a reader that fails on one text and is asked again for the next: %s\n",
+               left_out && again ? "as expected" : "WRONG");
+    }
     return bad;
 }
 

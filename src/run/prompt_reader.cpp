@@ -172,12 +172,13 @@ void PromptReader::before_next() {
 void PromptReader::rest() {
     e.team.idle();
     if (r) r->engine_works(false);
-    if (r && r->ready()) r->gather(); // if a long text was not read to its end, nobody waits for that now
-    if (r && r->shares_cache(e)) r->make_room(std::min(e.n + ANSWER, e.ctx)); // now nobody waits for it
+    if (r && !r_failed && r->ready()) r->gather(); // if a long text was not read to its end, nobody waits for that now
+    if (r && !r_failed && r->shares_cache(e)) r->make_room(std::min(e.n + ANSWER, e.ctx)); // now nobody waits for it
 }
 
 bool PromptReader::read(const std::vector<int>& all, int instructions) {
     if (r) r->engine_works(true); // call rest() when the answer is written
+    r_failed = false;             // the last text may have been the one that failed
     const double t0 = now_ms();
     const int n = (int) all.size();
     e.team.idle();
@@ -211,7 +212,7 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
         while (!on_the_way.empty() && on_the_way.front() <= (r ? std::max(i, r->known(all)) : i))
             on_the_way.pop_front();
         const int goal = on_the_way.empty() ? n : on_the_way.front();
-        if (r && r->ready() && can_read && reader_cost(all) < cpu_cost(n - i)) {
+        if (r && !r_failed && r->ready() && can_read && reader_cost(all) < cpu_cost(n - i)) {
             e.team.idle();
             if (!r->shares_cache(e))
                 shelf.make_room(INT_MAX); // the engine is about to give up its own cache for the reader's
@@ -266,8 +267,16 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
                 fprintf(stderr, "the %s failed\n", r->name);
                 return false;
             }
-            fprintf(stderr, "the %s failed; the CPU reads on its own from here\n", r->name);
-            r = nullptr;
+            // Why it failed decides whether it is tried again: a reader that did not start stays dead, but memory that was short,
+            // or another program that had taken the graphics memory, may be free again for the next text. So the CPU reads the rest
+            // of this one and the next one asks the reader again. Leaving it out of this text only is what makes that possible.
+            if (!r->ready()) {
+                fprintf(stderr, "the %s failed; the CPU reads on its own from here\n", r->name);
+                r = nullptr;
+            } else {
+                r_failed = true;
+                fprintf(stderr, "the %s failed; the CPU reads the rest of this text\n", r->name);
+            }
             if (took && !read) continue;
             fresh();
             i = kept = 0;
