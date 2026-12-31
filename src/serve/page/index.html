@@ -43,7 +43,7 @@
         <ul id="attached"></ul>
         <textarea id="text" rows="1" placeholder="Write a message" aria-label="Message"></textarea>
         <div class="tools">
-            <button type="button" id="attach" class="round" aria-label="Attach pictures or text files" title="Attach pictures or text files"><svg><use href="#icon-clip"/></svg></button>
+            <button type="button" id="attach" class="round" aria-label="Attach pictures, PDF, Word or text files" title="Attach pictures, PDF, Word or text files"><svg><use href="#icon-clip"/></svg></button>
             <input type="file" id="files" multiple hidden>
             <label>Thinking <select id="effort">
                 <option value="none">Off</option>
@@ -116,7 +116,20 @@
         <div class="buttons"><button type="submit" id="unlock">Open</button></div>
     </form>
 </dialog>
-<div id="drop" hidden><p>Drop pictures or text files here</p></div>
+<dialog id="closed-file" aria-labelledby="closed-title">
+    <form method="dialog">
+        <h2 id="closed-title"></h2>
+        <label for="password">Password</label>
+        <input type="password" id="password" autocomplete="off" required>
+        <p id="wrong-password" role="alert" hidden>That is not the right password.</p>
+        <p class="hint">It is used only to open the file here, and not kept.</p>
+        <div class="buttons">
+            <button type="button" id="leave-closed">Cancel</button>
+            <button type="submit" id="open-file" value="open">Open</button>
+        </div>
+    </form>
+</dialog>
+<div id="drop" hidden><p>Drop pictures, PDF, Word or text files here</p></div>
 <div id="toast" role="status" hidden><span></span><button type="button"></button></div>
 <noscript>This page needs JavaScript.</noscript>
 </body>

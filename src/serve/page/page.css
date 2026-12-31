@@ -106,7 +106,7 @@ progress::-moz-progress-bar { background: var(--rose); }
 .compacted summary { cursor: pointer; width: fit-content; border-radius: .3rem; font-size: .9rem; }
 .compacted summary:hover { color: var(--ink); }
 .compacted .text { margin: .75rem 0 .25rem; font-size: .94rem; }
-#wrong, .problem { margin: .5rem 0 0; color: var(--red); }
+#wrong, #wrong-password, .problem { margin: .5rem 0 0; color: var(--red); }
 .note { margin: .5rem 0 0; color: var(--soft); font-style: italic; }
 
 /* what the model writes */
@@ -187,7 +187,7 @@ dialog .choice input { width: 1.1rem; height: 1.1rem; margin: 0; accent-color: v
 .danger:hover { background: var(--raised); }
 #compact { border: 1px solid var(--line); }
 #compact:hover:not(:disabled) { border-color: var(--rose); }
-#done, #unlock, #close-room, #yes-web { margin-left: auto; background: var(--rose); color: var(--on-rose); }
+#done, #unlock, #close-room, #yes-web, #open-file { margin-left: auto; background: var(--rose); color: var(--on-rose); }
 .aside { position: fixed; opacity: 0; pointer-events: none; }
 
 #drop { position: fixed; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--ground) 85%, transparent); pointer-events: none; }

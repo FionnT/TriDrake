@@ -1,5 +1,6 @@
 // Tests of the chat page, run by server.py --test: first the Markdown, then the page itself in a frame, used like a person would
 import {render, split} from '/markdown.js';
+import {close_up} from '/documents.js';
 
 const lines = [];
 let failed = 0;
@@ -61,6 +62,14 @@ function html_of(text) {
     html('*a **b _c `d [e ($f '.repeat(4000));
     check('markdown: hostile text takes no time', performance.now() - t < 3000, performance.now() - t + ' ms');
 }
+
+// ---- lines of PDF files
+
+for (const [what, line, wanted] of [
+    ['Chinese characters that stand apart', '12. \u70ba \u9032 \u4e00 \u6b65\u300c \u63a8 \u9032 \u300d \u65bc 2026 \u5e74 \u5ea6 \u3002', '12. \u70ba\u9032\u4e00\u6b65\u300c\u63a8\u9032\u300d\u65bc 2026 \u5e74\u5ea6\u3002'],
+    ['columns stay apart', '\u5317\u4eac \u4e0a\u6d77 \u5e7f\u5dde \u6df1\u5733 \u5929\u6d25', '\u5317\u4eac \u4e0a\u6d77 \u5e7f\u5dde \u6df1\u5733 \u5929\u6d25'],
+    ['Korean stays as it is', '\uc774 \uadf8 \uc800 \uac83 \uc218', '\uc774 \uadf8 \uc800 \uac83 \uc218'],
+    ['so do single letters', 'a b c d e', 'a b c d e']]) check('PDF: ' + what, close_up(line) === wanted, close_up(line));
 
 // ---- the page
 
@@ -519,13 +528,15 @@ async function use_page() {
         files.forEach(f => t.items.add(f));
         page.body.dispatchEvent(new win.DragEvent('drop', {dataTransfer: t, bubbles: true, cancelable: true}));
     };
-    drop([new win.File([png], 'dot.png', {type: 'image/png'}), new win.File(['Zeile eins \u00e4'], 'notes.txt'), new win.File([new Uint8Array([80, 75, 0, 1])], 'report.docx')]);
+    drop([new win.File([png], 'dot.png', {type: 'image/png'}), new win.File(['Zeile eins \u00e4'], 'notes.txt'), new win.File([new Uint8Array([80, 75, 0, 1])], 'data.bin')]);
     await until('attached', () => all('#attached li').length === 2);
-    check('no text in a Word file', $('toast').textContent.includes('report.docx is not a text file'));
+    check('no text in other files', $('toast').textContent.includes('data.bin is not a text file'));
     await say('echo /fast');
     q = sent();
     const parts = q.messages[1]?.content;
     check('instructions, picture and file are sent', q.messages[0].content === 'Be brief.' && parts?.[0].image_url.url.startsWith('data:image/png;base64,') && parts[1].text === 'File notes.txt:\n\nZeile eins \u00e4\n\necho /fast', JSON.stringify(q.messages).slice(0, 400));
+
+    await use_documents(drop);
 
     // after a reload everything is still there
     await load(win.location.hash);
@@ -541,6 +552,93 @@ async function use_page() {
     await until('all deleted', () => !all('#chats li').length && page.querySelector('.empty'));
     await load();
     check('they stay deleted', !all('#chats li').length);
+}
+
+// PDF and Word files, made by documents.py. They are read in the chat that is open, and nothing of them stays in it
+async function use_documents(drop) {
+    const sample = async name => new win.File([await (await fetch('/sample/' + name)).blob()], name);
+    const chips = () => all('#attached .file').map(f => f.textContent);
+    const settled = () => until('read', () => !all('#attached [aria-label^="Do not read"]').length && !$('closed-file').open, 20000);
+    const read = async name => { // what is attached, and what the page says
+        $('toast').querySelector('span').textContent = '';
+        drop([await sample(name)]);
+        await until('begun: ' + name, () => all('#attached li').length || $('toast').textContent.trim());
+        await settled();
+        return $('toast').querySelector('span').textContent;
+    };
+    const clear = () => all('#attached button').forEach(b => b.click());
+    const sent_text = async () => { // what the model gets of the attached files
+        const messages = all('article').length;
+        await say('echo /fast');
+        await until('answered', () => all('article').length === messages + 2 && $('stop').hidden && all('.answer').at(-1).querySelector('code'));
+        return sent().messages.at(-1).content;
+    };
+    const chat = win.location.hash;
+    $('new').click();
+    await until('a new chat', () => page.querySelector('.empty'));
+
+    let said = await read('two.pdf');
+    check('a PDF file is attached', !said && chips().length === 1 && chips()[0].startsWith('two.pdf'), said + chips());
+    let text = await sent_text();
+    check('the text of a PDF file', text === 'File two.pdf:\n\n[Page 1]\nHello from page one,\nsecond line \u00e4.\n\n[Page 2]\nAnd page two.\n\necho /fast', JSON.stringify(text));
+    const asian = await (await fetch('/sample/asian.json')).json();
+    for (const name in asian) await read(name + '.pdf');
+    await read('asian.docx');
+    text = await sent_text();
+    for (const [name, words] of Object.entries(asian)) check('a PDF file without its font: ' + name, text.includes(`File ${name}.pdf:\n\n[Page 1]\n${words}\n`), JSON.stringify(text));
+    check('Asian text in a Word file', text.includes('File asian.docx:\n\n' + Object.values(asian).join('\n\n') + '\n'), JSON.stringify(text));
+    await read('good.docx');
+    text = await sent_text();
+    const wanted = 'File good.docx:\n\n' + await (await fetch('/sample/good.txt')).text() + '\n\necho /fast';
+    check('the text of a Word file', text === wanted, JSON.stringify(text));
+
+    said = await read('partly.pdf');
+    check('a page without text', said.includes('has one page without text') && chips().length === 1, said);
+    clear();
+    for (const [name, words] of [['scan.pdf', 'probably a scan'], ['broken.pdf', 'is damaged'], ['cut.docx', 'is damaged'], ['bomb.docx', 'has too much text'], ['entities.docx', 'is damaged'],
+                                 ['table.xlsx', 'is an Excel file'], ['other.zip', 'is not a text, PDF or Word file'], ['old.doc', 'Save it as .docx']]) {
+        said = await read(name);
+        check('not attached: ' + name, said.startsWith(name + ' ') && said.includes(words) && !chips().length, said + chips());
+    }
+
+    // a password: a wrong one, the right one, none
+    drop([await sample('locked.pdf')]);
+    await until('asks for the password', () => $('closed-file').open);
+    check('a password is asked for', $('closed-title').textContent === 'locked.pdf has a password' && $('wrong-password').hidden);
+    $('password').value = 'nonsense';
+    $('open-file').click();
+    await until('asks again', () => $('closed-file').open && !$('wrong-password').hidden);
+    $('password').value = 'open sesame';
+    $('open-file').click();
+    await until('opened', () => chips().length === 1 && !$('closed-file').open);
+    await settled();
+    text = await sent_text();
+    check('a PDF file with a password', text.includes('[Page 1]\nA secret') && !$('password').value, JSON.stringify(text));
+    drop([await sample('locked.pdf')]);
+    await until('asks for the password', () => $('closed-file').open);
+    $('leave-closed').click();
+    await settled();
+    check('without the password', !chips().length && $('toast').textContent.includes('it needs its password'), $('toast').textContent);
+
+    // while a long one is being read: it says how far it is, nothing is sent, and it can be stopped
+    $('text').value = 'draft';
+    $('text').dispatchEvent(new win.Event('input'));
+    drop([await sample('long.pdf')]);
+    await until('says how far it is', () => /Reading page \d+ of 3000/.test(chips()[0]));
+    const messages = all('article').length;
+    $('composer').requestSubmit();
+    check('nothing is sent while a file is being read', $('send').disabled && all('article').length === messages && $('toast').textContent.includes('is still being read'), $('toast').textContent);
+    clear();
+    await settled();
+    await sleep(100);
+    check('reading can be stopped', !chips().length && $('text').value === 'draft' && !$('send').disabled, chips());
+    $('text').value = '';
+    $('text').dispatchEvent(new win.Event('input'));
+
+    page.querySelector('#chats .current .remove').click();
+    await until('deleted', () => page.querySelector('.empty'));
+    win.location.hash = chat;
+    await until('back in the chat', () => all('article').length === 2);
 }
 
 document.body.append(frame);

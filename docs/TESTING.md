@@ -13,7 +13,7 @@ From quick to slow:
 | `scripts\test.ps1 -Server` | about 3 minutes | the same and Python | The server with the real model: all APIs, streams, tools, pictures, going back, clients that leave, several conversations by turns. On the CPU alone, and with NPU and GPU reading and the CPU writing |
 | `scripts\test.ps1 -Server -Npu -Gpu -Write` | about 20 minutes | the same | Both sets above, and the server as on a computer without our GPU library, on the GPU alone, and with the GPU writing, as TriDrake starts without options |
 | `scripts\test.ps1 -Long` | about 9 minutes | the same as for `-Server` | The server as TriDrake starts without options, with texts of 60,000 tokens and more: the GPU hands layers to the NPU and takes them back between waiting conversations, pictures, clients that leave during the change or the read, two questions at once, and an end in the middle of a change |
-| `scripts\test.ps1 -Page` | 15 seconds | Python and Edge | The chat page with a stand-in for the model: Markdown, sending, stopping, editing, attachments, web search with a stand-in for the search service, compacting long chats, keeping and deleting them. Once as on this computer, and once as from another machine, where browsers allow less and the page asks for the key |
+| `scripts\test.ps1 -Page` | 15 seconds | Python and Edge | The chat page with a stand-in for the model: Markdown, sending, stopping, editing, attachments, PDF and Word files, web search with a stand-in for the search service, compacting long chats, keeping and deleting them. Once as on this computer, and once as from another machine, where browsers allow less and the page asks for the key |
 | `scripts\test.ps1 -Sdk` | half a minute | the same and two packages, see below | The server through the official packages of OpenAI and Anthropic, on the CPU, with a key as from another machine |
 | `scripts\test.ps1 -Package <ZIP file or folder>` | about 35 minutes | the model, NPU and GPU, Python; no build | The finished package, see [below](#the-package) |
 
@@ -32,7 +32,7 @@ To work on the chat page, start `python tests\page\server.py` and open the addre
 People download a ZIP file that GitHub's machines have built, and those have no NPU, no GPU and no model. All the tests above run the programs in `build\` with the DLLs from `tridrake.local.json`. Most of them use `tridrake-lab`, which is not in the package. They are evidence about a build from source, not about the ZIP file: that can have a wrong or missing DLL while they all pass. The test of the ZIP file is
 
 ```powershell
-scripts\test.ps1 -Package <folder>\tridrake-0.1.0-windows-arm64.zip
+scripts\test.ps1 -Package <folder>\tridrake-<version>-windows-arm64.zip
 ```
 
 - **It uses exactly that file.** It compares it with the `.sha256` file next to it and unpacks it into a new folder `out\package-<name>-<checksum>`, which stays there afterwards. The path holds that folder and Windows' own, nothing else, so a DLL that is missing in the package is missing in the test too. A folder with an unpacked package works as well, but without a `tridrake.json`, whose options would change the tests.

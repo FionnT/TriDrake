@@ -5,10 +5,17 @@ server.py --test        runs tests/page/test.js in Edge, without a window and wi
 import http.server, json, os, re, shutil, subprocess, sys, tempfile, threading, time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.dont_write_bytecode = True
+sys.path.insert(0, HERE)
+import documents
 PAGE = os.path.join(HERE, '..', '..', 'src', 'serve', 'page')
-FILES = {'/': (PAGE, 'index.html'), '/page.css': (PAGE, 'page.css'), '/page.js': (PAGE, 'page.js'), '/markdown.js': (PAGE, 'markdown.js'), '/icon.svg': (PAGE, 'icon.svg'),
+FILES = {'/': (PAGE, 'index.html'), '/page.css': (PAGE, 'page.css'), '/page.js': (PAGE, 'page.js'), '/markdown.js': (PAGE, 'markdown.js'), '/documents.js': (PAGE, 'documents.js'), '/icon.svg': (PAGE, 'icon.svg'),
          '/test': (HERE, 'test.html'), '/test.js': (HERE, 'test.js')}
-TYPES = {'html': 'text/html', 'css': 'text/css', 'js': 'text/javascript', 'svg': 'image/svg+xml'}
+PDFJS = os.path.join(HERE, '..', '..', 'data', 'pdfjs')  # from scripts/get-pdfjs.ps1
+if not os.path.exists(PDFJS): sys.exit('data/pdfjs is missing: run scripts/get-pdfjs.ps1')
+for folder in (os.path.join(PDFJS, 'legacy', 'build'), os.path.join(PDFJS, 'cmaps')):
+    for f in os.listdir(folder): FILES['/pdfjs/' + f] = (folder, f)
+TYPES = {'mjs': 'text/javascript', 'bcmap': 'application/octet-stream', 'html': 'text/html', 'css': 'text/css', 'js': 'text/javascript', 'svg': 'image/svg+xml'}
 SAMPLE = open(os.path.join(HERE, 'sample.md'), encoding='utf-8').read()
 result = {}  # name of this server -> what the page found there
 ELSEWHERE, KEY = 'tridrake.test', 'only-for-this-test'
@@ -40,6 +47,9 @@ class Server(http.server.BaseHTTPRequestHandler):
         path = self.path.split('?')[0]
         if path in FILES:
             with open(os.path.join(*FILES[path]), 'rb') as f: return self.reply(200, TYPES[FILES[path][1].split('.')[-1]], f.read())
+        if path.startswith('/sample/') and path[8:] in documents.FILES: return self.reply(200, 'application/octet-stream', documents.FILES[path[8:]])
+        if path == '/sample/asian.json': return self.json(200, {name: a[0] for name, a in documents.ASIAN.items()})
+        if path == '/sample/good.txt': return self.reply(200, 'text/plain', documents.WORD_TEXT.encode())
         if path == '/v1/models':
             if self.locked(): return
             return self.json(200, {'object': 'list', 'data': [{'id': 'stand-in', 'context_length': 131072, 'architecture': {'input_modalities': ['text', 'image']}, 'default_reasoning_effort': 'high'}]})
