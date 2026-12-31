@@ -1,4 +1,4 @@
-**The chat page now reads PDF and Word files.** TriDrake is still experimental: so far it has run on two laptops of the same model. How it does on others is what we want to find out. Once the models are there (step 2 below), please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
+**The chat page has a new look, and it reads PDF and Word files since v0.2.0.** TriDrake is still experimental: so far it has run on two laptops of the same model. How it does on others is what we want to find out. Once the models are there (step 2 below), please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
 
 **Download** `tridrake-<version>-windows-arm64.zip` below, not "Source code", which contains no program.
 
@@ -16,7 +16,11 @@ Windows may warn about the program, because it has no paid signature. The checks
 
 **Tested on** two laptops of the same model, with a Snapdragon X2 Elite Extreme X2E-94-100 and 48 GB; the second one ran v0.1.0-beta.1.
 
-**New since v0.1.0:** you can attach PDF and Word (.docx) files on the chat page. Your browser takes the text out of them, and they are not sent anywhere else. Chinese, Japanese and Korean files work too. The model gets the text only: scanned pages have none, and tables or columns in PDF files can come out mixed up. The models are the same, so you do not have to download them again: copy `tridrake.json` from the old folder into the new one, and leave the models where they are.
+**New since v0.2.0:** the chat page has TriDrake's logo and its colors, and less stands below the message. The context counter is at the top right now, and the globe turns web search on. *Style* is in the settings, which open with the gear at the bottom left. The engine is the same.
+
+**Updating:** the models are the same, so you do not have to download them again. Copy `tridrake.json` from the old folder into the new one, and leave the models where they are.
+
+**New since v0.1.0:** you can attach PDF and Word (.docx) files on the chat page. Your browser takes the text out of them, and they are not sent anywhere else. Chinese, Japanese and Korean files work too. The model gets the text only: scanned pages have none, and tables or columns in PDF files can come out mixed up.
 
 **Testers wanted: Snapdragon X2 Elite with 64 GB of memory.** The program adapts to the cores and the memory that Windows reports, but nobody has run it there yet. After step 2, please start
 

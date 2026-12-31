@@ -98,14 +98,14 @@ set_source_files_properties(src/serve/page.cpp PROPERTIES COMPILE_OPTIONS "-Wno-
 target_include_directories(tridrake_serve PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/made")
 target_link_libraries(tridrake_serve PUBLIC tridrake_core tridrake_http tridrake_schema iphlpapi)
 
-set(TRIDRAKE_VERSION "0.2.0" CACHE STRING "shown by --check, and in the name of the package")
+set(TRIDRAKE_VERSION "0.2.1" CACHE STRING "shown by --check, and in the name of the package")
 add_executable(tridrake apps/tridrake/main.cpp apps/tridrake/front.cpp apps/tridrake/check.cpp)
 target_link_libraries(tridrake PRIVATE tridrake_serve)
 target_compile_definitions(tridrake PRIVATE TRIDRAKE_VERSION="${TRIDRAKE_VERSION}")
 
 add_executable(tridrake-lab
     apps/lab/main.cpp apps/lab/common.cpp apps/lab/engine_checks.cpp apps/lab/draft_checks.cpp apps/lab/long_context.cpp
-    apps/lab/npu_checks.cpp apps/lab/recovery_checks.cpp apps/lab/npu_read.cpp apps/lab/grow_checks.cpp apps/lab/writer_checks.cpp apps/lab/layer_checks.cpp apps/lab/picture_checks.cpp)
+    apps/lab/npu_checks.cpp apps/lab/repeat_checks.cpp apps/lab/recovery_checks.cpp apps/lab/npu_read.cpp apps/lab/grow_checks.cpp apps/lab/writer_checks.cpp apps/lab/layer_checks.cpp apps/lab/picture_checks.cpp)
 target_include_directories(tridrake-lab PRIVATE apps/lab)
 target_link_libraries(tridrake-lab PRIVATE tridrake_core)
 

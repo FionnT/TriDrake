@@ -418,6 +418,8 @@ async function use_page() {
     await load();
     check('no key is asked for' + (elsewhere ? ' again' : ''), !$('lock').open);
     check('an empty context', $('used').textContent === '0 / 131k' && !$('context').hidden, $('used').textContent);
+    check('the word stands next to web search only when it is on', !$('web').querySelector('span').getClientRects().length && $('web').getAttribute('aria-label') === 'Web search');
+    check('a gear opens the settings', $('settings').getAttribute('aria-label') === 'Settings' && $('settings').textContent.trim() === '' && $('settings').querySelector('use').getAttribute('href') === '#icon-gear');
     check('a new chat', $('send').disabled && page.querySelector('.empty') && $('effort').value === 'high');
     write('  ');
     check('nothing to send', $('send').disabled);
@@ -470,8 +472,13 @@ async function use_page() {
     for (const width of [360, 500, 700, 1200]) { // the buttons below the message stay inside its frame
         frame.style.width = width + 'px';
         await sleep(50);
-        const end = $('composer').getBoundingClientRect().right, last = Math.max(...all('.tools > *').map(e => e.getBoundingClientRect().right));
-        check(`the buttons fit into ${width} pixels`, last <= end, `${last} > ${end}`);
+        for (const on of ['false', 'true']) { // with web search on, its button is wider
+            $('web').setAttribute('aria-pressed', on);
+            const row = all('.tools > :not([hidden])').map(e => e.getBoundingClientRect()).filter(r => r.width);
+            const end = $('composer').getBoundingClientRect().right - 8, last = Math.max(...row.map(r => r.right)), line = Math.max(...row.map(r => r.top)) - Math.min(...row.map(r => r.top));
+            check(`the buttons fit into one line of ${width} pixels, web search ${on === 'true' ? 'on' : 'off'}`, last <= end && line < 12, `${last} > ${end}, ${line}`);
+        }
+        $('web').setAttribute('aria-pressed', 'false');
     }
     named('Try again').click();
     await until('another answer', () => !idle());
@@ -496,7 +503,7 @@ async function use_page() {
     // reading a long text
     write('document');
     press('Enter');
-    await until('progress of reading', () => /^Reading, [\d,]+ of 60,000 tokens/.test(all('.state').at(-1).textContent) && page.querySelector('progress').max === 60000);
+    await until('progress of reading', () => /^Reading, [\d,]+ of 60,000 tokens/.test(all('.state').at(-1).textContent) && page.querySelector('.state progress').max === 60000);
     $('stop').click();
     await until('stopped while reading', idle);
     check('what was read counts, also after stopping', $('used').textContent === '60k / 131k', $('used').textContent);

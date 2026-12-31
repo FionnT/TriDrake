@@ -28,6 +28,7 @@ int npu_waiting(NpuBench b, const std::string& nm);
 int npu_beginning(NpuBench b, const std::string& nm);
 int npu_draft_fails(NpuBench b, const std::string& list, int gen);
 int npu_rows_missing(NpuBench b, const std::string& nm);
+int npu_repeat(NpuBench b, const std::string& v);
 int npu_versus(NpuBench b, const std::string& v);
 
 } // namespace tridrake::lab
