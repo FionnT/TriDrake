@@ -58,18 +58,21 @@ bool four_bits(ggml_type t) {
     return t == GGML_TYPE_Q4_0 || t == GGML_TYPE_Q4_1;
 }
 
-// Whether a 4-bit matrix has to become Q8_0 because one of its companions is that already.
+// Whether a 4-bit matrix has to become Q8_0 because one of its companions is that already. attn_qkv_gate does not follow ssm_beta_alpha, which is 200 times
+// smaller: for that one the writer has a program of its own (beta_alpha in writer.cl).
 bool must_widen(const Model& M, const std::string& name) {
-    static const std::vector<const char*> TOGETHER[] = {{"attn_q.weight", "attn_k.weight", "attn_v.weight"},
-                                                        {"attn_qkv_gate.weight", "ssm_beta_alpha.weight"},
-                                                        {"ffn_gate_shexp.weight", "ffn_up_shexp.weight"}};
-    for (const auto& group : TOGETHER)
-        for (const char* mine : group)
-            if (ends_with(name, mine)) {
-                const std::string layer = name.substr(0, name.size() - strlen(mine));
-                for (const char* other : group)
-                    if (!four_bits(M.tensor(layer + other).first->type)) return true;
-            }
+    static constexpr const char *Q = "attn_q.weight", *K = "attn_k.weight", *V = "attn_v.weight",
+                                *UP = "ffn_up_shexp.weight", *SHARED_GATE = "ffn_gate_shexp.weight";
+    static const std::pair<const char*, std::vector<const char*>> FOLLOWS[] = {
+        {Q, {K, V}},         {K, {Q, V}},         {V, {Q, K}}, {"ssm_beta_alpha.weight", {QKV_GATE}},
+        {UP, {SHARED_GATE}}, {SHARED_GATE, {UP}},
+    };
+    for (const auto& [mine, others] : FOLLOWS)
+        if (ends_with(name, mine)) {
+            const std::string layer = name.substr(0, name.size() - strlen(mine));
+            for (const char* other : others)
+                if (!four_bits(M.tensor(layer + other).first->type)) return true;
+        }
     return false;
 }
 

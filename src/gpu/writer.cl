@@ -39,6 +39,7 @@
 //   HEAD     bits of the output head: 6, 4, 40, 41 or 8
 //   ROUTER16 the router's weights are BF16
 //   EXPERT8  some experts have 8 bits
+//   BETA_ALPHA  in some layers ssm_beta_alpha has other bits than attn_qkv_gate
 // And it adds lines at the end that make the programs for the experts: EXPERT_UP, EXPERT_UP_MIXED and EXPERT_DOWN with their bits.
 #ifndef DENSE
 #define DENSE 8
@@ -495,6 +496,18 @@ KERNEL qkv(weights w, int at_qkv, int at_gate, int at_ba, global const uint* xq,
     }
 #endif
 }
+
+#ifdef BETA_ALPHA
+// ba alone, where its matrix has other bits than the two large ones. Then qkv leaves out its last 2 workgroups, and these take their place.
+KERNEL beta_alpha(weights w, int at, global const uint* xq, global const float* xd, global float* ba) {
+    const int lane = get_local_id(0), quad = lane % 8, strip = get_group_id(0);
+    local float4 shares[T * 64];
+    float4 o[T];
+    product(w, at, strip, xq, xd, shares, o);
+    if (lane >= 8) return;
+    EACH_TOKEN vstore4(gather(shares + t * 64, quad), 0, ba + t * 64 + strip * 32 + quad * 4);
+}
+#endif
 
 #define GRID 8 // tokens from one state in memory to the next
 // What a step needs of earlier tokens is kept by position in rings of HIST: from 3 GRID - 1 tokens before its first one to its last one, 30 at most.

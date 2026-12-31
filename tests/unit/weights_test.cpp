@@ -174,10 +174,21 @@ TEST(matrices_that_get_eight_bits_on_the_gpu_are_counted) {
     for (auto& [name, x] : w)
         if (x.type == GGML_TYPE_Q8_0) x.type = GGML_TYPE_Q4_0;
     CHECK(with_model(w, DeviceWeights::widened_gb) == 0);
-    // one companion with 8 bits, and the large matrix beside it has to follow in all 30 layers: 34 bytes for 32 numbers instead of 18
-    for (auto& [name, x] : w)
-        if (has(name, "ssm_beta_alpha")) x.type = GGML_TYPE_Q8_0;
-    CHECK(std::abs(with_model(w, DeviceWeights::widened_gb) - 30. * 2048 * 12288 * 16 / 32e9) < 1e-9);
+    auto widened =
+        [&](const char*
+                eight) { // if only these have 8 bits; in millions of weights, for which it takes 34 instead of 18 bytes for 32
+            Weights some = w;
+            for (auto& [name, x] : some)
+                if (has(name, eight)) x.type = GGML_TYPE_Q8_0;
+            return with_model(some, DeviceWeights::widened_gb) * 1e3 / 16 * 32;
+        };
+    auto same = [](double a, double b) {
+        return std::abs(a - b) < 1e-6;
+    };
+    CHECK(same(widened("attn_k.weight"),
+               10 * 2048 * (8192 + 512) / 1e6));                 // queries and values follow the keys in all 10 layers
+    CHECK(same(widened("attn_qkv_gate"), 30 * 2048 * 64 / 1e6)); // the small matrix follows the large one in all 30,
+    CHECK(widened("ssm_beta_alpha") == 0);                       // but not the large one the small one
 }
 
 TEST(a_weight_of_the_wrong_size_or_format_is_named) {
