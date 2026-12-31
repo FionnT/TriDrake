@@ -235,7 +235,7 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
                 r->read(goal == n ? all : std::vector<int>(all.begin(), all.begin() + goal), Drafter::WINDOW);
             if (e.M.rows_missing.exchange(false)) { // not the reader's fault: it stays, but without what it has read
                 r->clear();
-                if (!took) fresh();
+                if (!took || r->moves_engine()) fresh();
                 problem = Model::NO_ROWS;
                 return false;
             }
@@ -267,8 +267,9 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
                 return false;
             }
             fprintf(stderr, "the %s failed; the CPU reads on its own from here\n", r->name);
+            const bool whole = took && !r->moves_engine();
             r = nullptr;
-            if (took && !read) continue;
+            if (whole && !read) continue;
             fresh();
             i = kept = 0;
             cpu = fast = 0;

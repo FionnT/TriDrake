@@ -8,8 +8,8 @@ function Set-TriDrake([switch]$Npu, [switch]$Gpu, [switch]$ModelsOnly) {
     $c = Get-Content $file -Raw | ConvertFrom-Json
     $full = { param($p) if ([IO.Path]::IsPathRooted($p)) { $p } else { Join-Path $TriDrakeRoot $p } }
     $env:TRIDRAKE_MODEL = & $full $(if ($ModelsOnly -and $c.packageModel) { $c.packageModel } else { $c.model })
-    $env:TRIDRAKE_DRAFT = & $full $c.draft
-    $env:TRIDRAKE_REF = & $full $c.ref
+    $env:TRIDRAKE_DRAFT = if ($c.draft) { & $full $c.draft } else { '' }
+    $env:TRIDRAKE_REF = if ($c.ref) { & $full $c.ref } else { '' }
     $env:TRIDRAKE_MMPROJ = if ($c.mmproj) { & $full $c.mmproj } else { '' } # the picture encoder; may be missing
     if ($ModelsOnly) { return }
     $name = if ($Npu) { 'npuDlls' } elseif ($Gpu) { 'gpuDlls' } else { 'cpuDlls' }

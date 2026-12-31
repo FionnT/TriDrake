@@ -7,8 +7,46 @@ namespace tridrake {
 
 class NpuPart : public Part {
 public:
-    // owner: the GPU, if it holds these layers too
-    explicit NpuPart(int to = N_LAYER, const Part* owner = nullptr) : Part("NPU", 0, to, 0, owner) {}
+    // owner: the GPU, if it holds these layers too. from: the layers before that the CPU reads itself (StreamReader)
+    explicit NpuPart(int to = N_LAYER, const Part* owner = nullptr, int from = 0) : Part("NPU", from, to, from, owner) {}
+
+    // Room for the layers [from, to) that the NPU reads out of slots instead of holding them: one slot for each kind of layer there.
+    // Returns an error text, or nullptr. Needs the weights of the resident layers to be there already.
+    const char* make_slots(Model& M, int from, int to, int most);
+
+    // The slot that layer reads its weights from, or -1 if it is not streamed.
+    int slot_of(int layer) const;
+
+    // Puts that layer's weights into its slot, if another layer's are there now. Returns an error text, or nullptr.
+    const char* stream(int layer);
+
+    // The same when the layer's image is there: one memcpy into its slot and no call into the library, so it may run on another thread while
+    // the device computes a layer out of another slot (StreamReader::npu_read overlaps it that way).
+    const char* stream_copy(int layer);
+
+    // Keeps the tiled weights of a streamed layer in ordinary memory, taken from its slot after the library has used them, so that the next
+    // refill of that layer is one copy instead of a repack. Costs a layer's worth of RAM each, which the tiles it replaces would take anyway.
+    const char* keep_image(int layer);
+    size_t images_bytes() const {
+        size_t n = 0;
+        for (const auto& [l, v] : images) n += v.size();
+        return n;
+    }
+
+    // What the slots cost in the device's memory.
+    size_t slots_bytes() const { return slot_bytes; }
+
+    // The image of a streamed layer, or nullptr while it has none.
+    const std::vector<uint8_t>* image_of(int layer) const {
+        const auto it = images.find(layer);
+        return it == images.end() ? nullptr : &it->second;
+    }
+    bool images_of(int from, int to) const {
+        for (int l = from; l < to; ++l)
+            if (!images.count(l)) return false;
+        return from < to;
+    }
+    bool has_image(int layer) const { return images.count(layer) != 0; }
 
 protected:
     std::unique_ptr<LayerGraph> make_npu_graph(int max_tokens);
@@ -30,6 +68,19 @@ protected:
 
     NpuGraph* npu = nullptr; // `graph`
     const char* problem = "no HTP device";
+
+    struct Slot {
+        int index;  // the layer number its tensors are named after, N_LAYER and up
+        int source; // the layer whose weights lie there now
+        int kind;   // which kind of layer it holds; two slots of a kind take turns
+    };
+
+    // The tiled weights of a streamed layer, as the slot's memory should look, keyed by layer
+    std::map<int, std::vector<uint8_t>> images;
+
+    std::vector<Slot> slots; // for the layers that are shifted in, one for each kind
+    std::vector<int> slot_for; // per layer: which of them, or -1
+    size_t slot_bytes = 0;
 };
 
 } // namespace tridrake

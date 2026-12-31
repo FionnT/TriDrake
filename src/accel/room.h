@@ -44,6 +44,11 @@ int layers_for_npu(double free, const std::vector<double>& weights, double cache
 // is no room for a longer cache even without the NPU. For a shorter cache `more` is negative. All in GiB. left: what is free now. held: what each of the NPU's layers gives back
 int layers_to_keep(double left, const std::vector<double>& held, double more, double reserve);
 
+// A model that is a little too large for the NPU and the GPU together (--stream): how many layers the CPU must read itself so that the rest
+// fits, at most `most`; 0 if even that does not. The NPU reads the layers from there on, and the CPU those before. All in GiB: free is what this
+// program can have, weights of every layer, cache the keys and values of all layers, more anything else on the NPU.
+int layers_for_cpu(double free, const std::vector<double>& weights, double cache, double more, int most);
+
 // A cache that grows step by step while a text is read, and the layers that the NPU has at each of these sizes, the smallest size first
 struct Step {
     int rows, layers;

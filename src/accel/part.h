@@ -57,6 +57,8 @@ public:
 
     // A batch of any size through all layers of this part, cut into graphs that the device takes. b.from and b.to are filled in here.
     virtual const char* run(LayerGraph::Batch b, const Results& results);
+    // The same through the layers that the batch names, which may be a narrower range of this part (one layer out of a slot).
+    const char* run_range(LayerGraph::Batch b, const Results& results);
 
     // The engine whose threads compute the experts, if this part leaves those to the CPU. Before the first read
     virtual void compute_on(Engine&) {}
@@ -82,6 +84,9 @@ public:
     const int first;
     // In hybrid mode only the state spans all layers. The NPU owns the prefix weights.
     int cpu_prefix = 0;
+    // The first layer whose weights this part holds, if that is not `from`: the layers before it are shifted in one at a time
+    // (StreamReader with a streamed prefix). The state still spans [from, to).
+    int weights_from = -1;
 
     DeviceWeights weights;
     DeviceState state;

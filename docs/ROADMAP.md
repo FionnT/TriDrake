@@ -13,6 +13,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 - **Saved conversations,** which the CPU, the NPU and the GPU can go on with
 - **Several versions of the model,** from 2 to 8 bits ([MODELS.md](MODELS.md))
 - **A self-test,** `tridrake --check`
+- **Models that do not fit in what NPU and GPU may use,** on a 32 GB laptop: `--stream` reads the first two layers on the CPU and the other 38 on the NPU, shifting the layers between them into the NPU's memory as it goes, at 4.5 to 5 times the CPU alone and +1 to +3 % perplexity ([STREAM.md](STREAM.md))
 
 ## Known problems
 
@@ -20,6 +21,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 - **Memory that NPU and GPU share counts twice** towards Windows' limit. In the quiet mode the NPU therefore usually gets 19 instead of 27 layers, and reading is slower. A limit of 38 GiB would be enough for all 27 [E].
 - **A stuck NPU needs a restart of Windows.** It can happen if TriDrake's second process is ended by force ([ARCHITECTURE.md](ARCHITECTURE.md#two-processes)). TriDrake then goes on without the NPU.
 - **Windows crashed once during development,** ten seconds after a start, with stop code 0x4E. The crash report shows a Windows call that brings pages of a file into memory ahead of time. TriDrake no longer uses it. In 60 starts in a row after that, and in all tests since, it has not happened again. That makes it likely, not certain, that this call was involved.
+- **The split (`--npu-cpu`) gives wrong numbers on some Q4_0 files.** On Huihui's Q4_0, whose `hc_*` weights are Q4_0 and whose `per_layer_token_embd` is small, perplexity comes out 46.7 % above the CPU's, and the first mixin of layer 0 is already 31.47 against 23.86. On Tiiny's file, which has those weights as BF16, the same code gives -0.10 %. Not yet understood; the streaming reader does not have the problem because it never builds a one-layer graph that starts from the embedding ([STREAM.md](STREAM.md))
 - **Little free graphics memory makes pictures slow.** If other programs take a little more of it than usual, the CPU encodes the picture: 27 instead of 4.5 s for a screenshot [M].
 - **Windows may warn about the program,** because it has no paid signature.
 
@@ -34,7 +36,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 
 ## Ideas for later
 
-- **Laptops with 32 GB.** With 3 bits the model would take about 16 GB [E], and NPU and GPU may use about as much there. It would be tight, and its accuracy has to be tested first. 16 and 24 GB are too little for this model.
+- **Laptops with 32 GB.** With 3 bits the model would take about 16 GB [E], and NPU and GPU may use about as much there. It would be tight, and its accuracy has to be tested first. 16 and 24 GB are too little for this model. The Q4_0 model already runs there now, at 610 to 688 tokens/s for reading, by shifting layers in ([STREAM.md](STREAM.md)).
 - **NPU and GPU together above 262,144 tokens** in the long-context mode, and accuracy checks beyond 261,000.
 - **The cache on the SSD** after reading, for contexts up to 1M tokens or to free memory ([DESIGN §4.8](../DESIGN.md)).
 - **CPU and GPU sharing each step of writing,** and efficiency cores that help the CPU.
