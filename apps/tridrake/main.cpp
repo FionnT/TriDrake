@@ -2,6 +2,7 @@
 #include "check.h"
 #include "front.h"
 #include "offer.h"
+#include "accel/room.h"
 #include "base/cores.h"
 #include "base/leave.h"
 #include "base/options.h"
@@ -60,11 +61,12 @@ Without a question it starts a conversation. In it:
   --gpu                on the GPU alone; the NPU is not used
   --npu-cpu            on NPU and CPU: the CPU computes the experts, the NPU everything else, and the CPU writes. TriDrake does this by itself
                        where NPU and GPU cannot use enough memory for the whole model, on computers with 32 GB
-  --mode quiet         the GPU writes: usually faster than the CPU and much cooler. NPU and GPU read long texts a little more slowly than in the other mode,
-                       because the GPU needs the whole model for writing. With --gpu: without the NPU. --write-gpu is the same.
-                       This is the default for contexts of up to 262144 tokens
-  --mode long-context  the CPU writes, for about twice the power, and long texts are read 1.2 to 1.5 times as fast. --write-cpu is the same.
-                       This is the default for longer contexts, except on processors with 6 fast cores
+  --mode quiet         the GPU writes: usually faster than the CPU and much cooler. With --gpu: without the NPU. --write-gpu is the same.
+                       This is the default for contexts of up to 262144 tokens,
+                       and for longer ones if there is enough memory
+  --mode long-context  the CPU writes, for about twice the power. Long texts are read 1.2 to 1.5 times as fast as in the quiet mode, or as fast as
+                       there if Windows allows NPU and GPU more memory (graphics-memory.ps1). --write-cpu is the same.
+                       This is the default for longer contexts, except on processors with 6 fast cores or with enough memory for the quiet mode
   --npu-layers <n>     how many of the 40 layers the NPU reads, the GPU reads the others (default: 27, or what there is room for)
   --cpu                use only the CPU
   --no-drafts          write one token at a time
@@ -424,15 +426,20 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
     if (!env("TRIDRAKE_NO_NPU", "").empty())
         without_npu(o, "the NPU does not work, so TriDrake goes on without it. Restarting Windows usually helps\n");
     const bool gpu_reads = o.host.read == HostOptions::ON_GPU || o.host.read == HostOptions::ON_BOTH;
+    // six fast cores write too slowly, so there the GPU writes even if the NPU reads little
+    o.host.free_choice = gpu_reads && !write && !o.both && !o.gpu && env("TRIDRAKE_WRITE", "").empty() &&
+                         std::popcount(cores().fast) >= 10;
     if (gpu_reads && !write && !write_cpu && env("TRIDRAKE_WRITE", "").empty()) {
-        o.host.gpu_writes = quiet_suits(o.host.context, std::popcount(cores().fast));
-        // six fast cores write too slowly, so there the GPU writes even if the NPU reads little
-        o.host.free_choice = !o.both && !o.gpu && std::popcount(cores().fast) >= 10;
+        const bool is_long = o.host.context > QUIET_UP_TO; // only then the limit matters, and asking for it takes 100 ms
+        const double limit = is_long ? graphics_room().limit : 0;
+        o.host.gpu_writes = quiet_suits(o.host.context, std::popcount(cores().fast), limit, ram().free);
         if (!o.host.gpu_writes)
             o.notes +=
                 "note: for a context of more than 262,144 tokens TriDrake takes the long-context mode: the CPU "
-                "writes, long texts are read "
-                "faster and more memory stays free, but it takes about twice the power. --mode quiet changes that\n";
+                "writes, and more memory stays free, but it takes about twice the power. --mode quiet changes that\n";
+        if (!o.host.gpu_writes && limit < QUIET_LIMIT && ram().total * 0.8 >= QUIET_LIMIT)
+            o.notes += "note: Windows can allow NPU and GPU more memory (graphics-memory.ps1). Then the quiet mode reads "
+                       "such texts faster than this one\n";
     }
     if (o.host.read == HostOptions::ON_NPU && !o.host.own_graph && o.host.context > 131072)
         o.notes +=

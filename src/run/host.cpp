@@ -122,10 +122,13 @@ bool Host::open_reader(const HostOptions& o) {
         return layers_for_npu(room.limit - used - (index + DeviceWeights::widened_gb(M)) / GIB, weights, cache / GIB,
                               o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT, prefix);
     };
-    if (read == HostOptions::ON_BOTH && o.gpu_writes && o.free_choice && !o.npu_layers && o.own_graph) {
+    const bool too_long = !o.gpu_writes && o.context > BOTH_MOST; // the NPU alone then, see below, if there is enough RAM
+    if (read == HostOptions::ON_BOTH && (o.gpu_writes || too_long) && o.free_choice && !o.npu_layers && o.own_graph) {
         // with what other programs usually use, so that the same computer always gets the same mode, apart from its free RAM
-        switch (choice_for_small(ram(), layers_if_used(OTHERS_USE, 0), ram_for_npu_alone(gb))) {
+        const int layers = too_long ? 0 : layers_if_used(OTHERS_USE, 0);
+        switch (choice_for_small(ram(), layers, ram_for_npu_alone(gb))) {
         case SmallChoice::NPU_ALONE:
+            if (too_long) break;
             fputs("with this much memory the NPU alone reads faster than together with the GPU, and the CPU writes. "
                   "--mode quiet changes that\n",
                   stderr);
