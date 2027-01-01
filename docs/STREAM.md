@@ -155,3 +155,8 @@ GPU's memory, which the CPU sees too: the stream reader hands that cache to the 
 values at hand-over. The NPU's window then holds no cache, and at a raised graphics limit `--gpu-attn-q4` reads at
 262,144 tokens where `--stream` alone runs out of RAM. Measured numbers are in [NPU.md](NPU.md#reading-a-streamed-model-with-the-gpus-attention---stream---gpu-attn).
 Asked for, `--stream` is used even where the model fits, keeping as many layers resident as the room allows.
+
+A slot holds one kind of layer: its list of tensors and their types. A file whose layers differ in type (the
+Uncensored Q4_0: experts q4_1 and q4_0, `attn_q` q6_K and q4_0) has a kind per such layer, and a kind that occurs
+once in the shifted range gets one slot. More kinds than slots is refused ("too many kinds of layers for the
+memory that is left").

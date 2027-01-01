@@ -83,29 +83,38 @@ const char* NpuPart::make_slots(Model& M, int from, int to, int most) {
     Session::Use use(*session);
     slot_for.assign(N_LAYER, -1);
     constexpr int TURNS = 2;
-    std::vector<int> kind_first, kind_turn; // the kind's first slot, and which of them the next layer gets
+    // A kind is a layer's list of tensors and their types (DeviceWeights::same_kind): layers of one kind take turns in its slots.
+    // A kind that occurs once in the range gets one slot only; a second would just refill the same layer every batch.
+    struct Kind {
+        std::vector<int> layers;
+        int first_slot = 0, turns = 0;
+    };
+    std::vector<Kind> kinds;
     for (int l = from; l < to; ++l) {
-        int kind = -1;
-        for (size_t i = 0; i < slots.size(); ++i)
-            if (slots[i].kind >= 0 && DeviceWeights::same_kind(M, slots[i].source, l)) kind = slots[i].kind;
-        if (kind < 0) {
-            kind = int(kind_first.size());
-            for (int k = 0; k < TURNS; ++k) {
-                if (int(slots.size()) >= most) return "too many kinds of layers for the memory that is left";
-                const int index = N_LAYER + int(slots.size());
-                if (const char* s = weights.slot(M, device, l, index)) return s;
-                slots.push_back({index, l, kind});
-            }
-            kind_first.push_back(int(slots.size()) - TURNS);
-            kind_turn.push_back(0);
-        }
-        const int first = kind_first[size_t(kind)];
-        const int turn = kind_turn[size_t(kind)]++ % TURNS;
-        const int found = first + turn;
-        slot_for[l] = found;
-        if (getenv("TRIDRAKE_TRACE"))
-            fprintf(stderr, "  slot %d (layer %d) for layer %d\n", slots[size_t(found)].index, slots[size_t(found)].source, l);
+        size_t k = 0;
+        while (k < kinds.size() && !DeviceWeights::same_kind(M, kinds[k].layers[0], l)) ++k;
+        if (k == kinds.size()) kinds.push_back({});
+        kinds[k].layers.push_back(l);
     }
+    for (size_t k = 0; k < kinds.size(); ++k) {
+        Kind& kind = kinds[k];
+        kind.turns = std::min<int>(TURNS, int(kind.layers.size()));
+        kind.first_slot = int(slots.size());
+        for (int t = 0; t < kind.turns; ++t) {
+            if (int(slots.size()) >= most) return "too many kinds of layers for the memory that is left";
+            const int index = N_LAYER + int(slots.size());
+            if (const char* s = weights.slot(M, device, kind.layers[0], index)) return s;
+            slots.push_back({index, kind.layers[0], int(k)});
+        }
+    }
+    for (const Kind& kind : kinds)
+        for (size_t j = 0; j < kind.layers.size(); ++j) {
+            const int found = kind.first_slot + int(j % size_t(kind.turns));
+            slot_for[size_t(kind.layers[j])] = found;
+            if (getenv("TRIDRAKE_TRACE"))
+                fprintf(stderr, "  slot %d (layer %d) for layer %d\n", slots[size_t(found)].index, slots[size_t(found)].source,
+                        kind.layers[j]);
+        }
     for (const Slot& s : slots) slot_bytes += size_t(weights.gib(s.index) * 1073741824.);
     return nullptr;
 }

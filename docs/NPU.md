@@ -346,5 +346,12 @@ Past that the stream reader's images are what runs out: at 507,904 tokens (7 shi
 and at 1M (19 shifted, 9 GiB) the read stops with "memory is running low", where the split with `--gpu-attn-q4`
 still reads at 507,904. So the combination's range here is 262,144 tokens, and the split's is 507,904.
 
-The stream reader needs a file whose expert tensors are of one kind: Huihui's Q4_0 reads correctly, the Uncensored
-Q4_0 (mixed Q4_0, Q8_0, Q5_0, Q4_1) gives NaN with `--stream` — the same on the branch as it came from upstream.
+A slot holds the tensors of one kind of layer, and a kind is a layer's list of tensors **with their types**
+(`kinds_of` in `accel/weights.cpp`): the Uncensored Q4_0 has experts in q4_1 and q4_0, `attn_q` in q6_K and q4_0,
+`ssm_out` in q8_0 and q4_0, so its layers are ten kinds where Huihui's Q4_0 has two. Before the types were part of
+it, layers that differed only in type shared a slot and were read in the wrong layout: NaN. Now a kind that occurs
+once in the shifted range gets one slot instead of two (a second would only refill the same layer every batch), so
+the four shifted layers at the raised limit need four slots and the Uncensored file reads: `--stream` 4.203 against
+4.244 (−1.0 ± 1.4 %), `--stream --gpu-attn-q4` 4.168 against 4.193 (−0.6 ± 1.6 %, 344 t/s at 131,072 tokens). At
+the 15.8 GiB limit the 15 shifted layers are more kinds than the four slots: "too many kinds of layers for the
+memory that is left" — a refusal, not a wrong answer.

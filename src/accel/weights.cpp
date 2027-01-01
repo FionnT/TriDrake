@@ -156,11 +156,17 @@ std::function<std::string(const std::string&)> rename(int from, int to) {
     };
 }
 
-// the weights of a layer, but for the layer number in their names: two layers with the same list hold the same kinds of tensors
+// the weights of a layer, but for the layer number in their names, with their types: two layers with the same list hold the same
+// kinds of tensors, and a slot built for one can carry the other. A file may hold a tensor in another type in another layer (the
+// Uncensored Q4_0 has experts in q4_1 and q4_0, attn_q in q6_K and q4_0): those are different kinds, or the slot would read the
+// bytes in the wrong layout and give nan.
 std::vector<std::string> kinds_of(const Model& M, int layer) {
     const std::string prefix = "blk." + std::to_string(layer) + ".";
     std::vector<std::string> v = names_of(M, layer);
-    for (std::string& n : v) n.erase(0, prefix.size());
+    for (std::string& n : v) {
+        const ggml_tensor* t = M.tensor(n).first;
+        n = n.substr(prefix.size()) + " " + (t ? ggml_type_name(t->type) : "?");
+    }
     return v;
 }
 
