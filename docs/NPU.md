@@ -250,3 +250,31 @@ Sometimes a batch takes 10 to 35 s instead of 2 to 4. **The cause of most of the
 - **Rounding.** The same operators in another order can give slightly different numbers. The measure is perplexity, not equal bits.
 - **Round trips.** Ten per batch are cheap if the NPU stays awake in between. To be measured in step 3 before more is built on it.
 - **A long read and a face check at the same time.** It costs time, see the stalls above. An abort of the NPU, and then a restart of Windows, has not happened but is possible.
+
+## The sparse layers' attention on the GPU (--gpu-attn)
+
+With `--npu-cpu --gpu-attn` the attention of the ten sparse layers runs on the GPU, and their cache (q8_0 keys
+and values, f16 index) lives in the GPU's memory, which the CPU sees too. The NPU keeps the dense weights and
+the DeltaNet layers, the CPU the routed experts; the NPU's own state holds no cache.
+
+`GpuAttn` (src/gpu/attn.cpp) loads the sparse layers' `attn_*` and `indexer.*` weights and runs one layer's
+attention as a graph (`LayerGraph::attention_only`); `NpuGraph::elsewhere` cuts the NPU graph at the layer and
+hands the mixed stream over in the carried memory. The reader's `DeviceState` points at the GPU cache, so
+`hand_over()` and the writer find keys, values and index where they expect them.
+
+Measured on the 35B, `--check` (4096 tokens read):
+
+| | --npu-cpu | --npu-cpu --gpu-attn |
+|---|---:|---:|
+| read, ctx 4608 | 856 t/s | 757 t/s |
+| read, ctx 131072 | | 673 t/s |
+| read, ctx 262144 | | 560 t/s |
+| perplexity against the CPU | −1.8 ± 1.9 % | −1.4 ± 1.8 % |
+
+At 70,000 tokens the read is 423 t/s against the NPU's own attention's 555 t/s: below the point where the NPU's
+window or RAM runs out, the NPU is faster and `--gpu-attn` only adds the per-layer hand-over. Lab `nll` at 8192
+tokens: +0.84 % (error bar 0.83 %) with `--gpu-attn`, +1.01 % (0.86 %) without.
+
+What it does not do yet: a q4_0 cache. At 1M tokens the q8_0 cache is 11.4 GB and does not fit beside the 17.8
+GiB of expert tiles; the GPU flash-attn kernel has a Q4_0 path (`KV4` in third_party/patches, checked against
+the CPU to 0.05) but `DeviceState` still makes q8_0 keys, and the CPU writer's own cache is q8_0.
