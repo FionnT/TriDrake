@@ -61,7 +61,7 @@ const char* DeviceState::add(const Device& device, int n, int batch, int first, 
     std::vector<int> sparse; // which of the sparse layers are ours
     for (int l = first; l < end; ++l) {
         if (is_sparse(l)) {
-            sparse.push_back(l / 4);
+            if (!no_cache) sparse.push_back(l / 4);
             continue;
         }
         delta[l] = ggml_new_tensor_3d(c, GGML_TYPE_F32, DIM, DIM, HEADS);

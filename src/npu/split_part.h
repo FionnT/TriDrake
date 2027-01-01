@@ -6,6 +6,7 @@
 // other one. The second piece always follows the first, whose keys, values and state it needs.
 #pragma once
 #include "cpu/expert_batch.h"
+#include "gpu/attn.h"
 #include "npu/part.h"
 
 namespace tridrake {
@@ -15,11 +16,18 @@ public:
     static constexpr int PIECE =
         512; // tokens. More would not be quicker, and a batch has to end before a read can be stopped
 
-    SplitPart() { weights.routed = false; }
+    // gpu_attention: the attention of the sparse layers runs on the GPU, with their cache in the GPU's memory; the NPU
+    // keeps everything else and its own cache is not allocated (--gpu-attn).
+    explicit SplitPart(bool gpu_attention = false) : gpu_attention(gpu_attention) {
+        weights.routed = false;
+        state.no_cache = gpu_attention;
+    }
 
     const char* run(LayerGraph::Batch b, const Results& results) override;
 
     int most() const override { return 2 * piece(); }
+
+    size_t gpu_bytes() const { return gpu ? gpu->bytes : 0; }
 
     void compute_on(Engine& e) override {
         engine = &e;
@@ -34,6 +42,8 @@ private:
 
     const char* measure(size_t& size) override { return npu->measure(size, &pieces[0]); }
 
+    int fresh_rows(int rows) override { return gpu_attention ? 0 : NpuPart::fresh_rows(rows); }
+
     size_t beside() const override { return 2 * LayerGraph::Piece::bytes(piece()); }
 
     const char* both(int count, const Results& results, int wanted);
@@ -41,6 +51,9 @@ private:
     LayerGraph::Piece pieces[2];
     Engine* engine = nullptr;
     std::unique_ptr<ExpertBatch> experts;
+    bool gpu_attention = false;
+    std::unique_ptr<GpuAttn> gpu; // nullptr until the first batch
+    const char* open_gpu();
 };
 
 } // namespace tridrake

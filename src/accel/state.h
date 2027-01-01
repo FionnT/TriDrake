@@ -32,6 +32,9 @@ struct DeviceState {
 
     bool outside() const { return fresh_keys; }
 
+    // no_cache: keys, values and index stay nullptr; another processor holds them (gpu/attn.h). Set before allocate().
+    bool no_cache = false;
+
     void store(int sparse_layer, int pos, int n);
     void release();
     void abandon(); // forgets the memory without giving it back

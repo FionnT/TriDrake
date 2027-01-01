@@ -2,6 +2,7 @@
 #include "accel/reader.h"
 #include "base/options.h"
 #include <algorithm>
+#include <cstdio>
 #include <semaphore>
 #include <thread>
 
@@ -13,10 +14,34 @@ int SplitPart::piece() {
 }
 
 std::unique_ptr<LayerGraph> SplitPart::make_graph() {
-    return make_npu_graph(piece());
+    auto made = make_npu_graph(piece());
+    if (gpu) npu->gpu = gpu.get();
+    return made;
+}
+
+// The GPU's attention opens with the first batch: its cache is as long as the NPU's state.
+const char* SplitPart::open_gpu() {
+    if (gpu) return nullptr;
+    auto made = std::make_unique<GpuAttn>();
+    if (const char* s = made->open(*model, state.rows, state.most)) return s;
+    gpu = std::move(made);
+    // The cache lies in the GPU's memory, which the CPU sees too: the reader's state points at those tensors, so the
+    // writer and hand_over() find keys, values and index where they expect them (accel/graph_reader.cpp).
+    DeviceState& held = gpu->cache_state();
+    for (int a = 0; a < N_SPARSE; ++a) {
+        state.keys[a] = held.keys[a];
+        state.values[a] = held.values[a];
+        state.index[a] = held.index[a];
+        state.index_raw[a] = held.index_raw[a];
+    }
+    return nullptr;
 }
 
 const char* SplitPart::take_working_memory() {
+    if (gpu_attention) { // measure() builds the graphs, so the GPU attention has to be there before it
+        if (const char* s = open_gpu()) return s;
+        if (npu) npu->gpu = gpu.get();
+    }
     for (LayerGraph::Piece& p : pieces)
         if (const char* s = p.allocate(backend, piece())) return s;
     return NpuPart::take_working_memory();
@@ -24,6 +49,7 @@ const char* SplitPart::take_working_memory() {
 
 bool SplitPart::before_close() {
     for (LayerGraph::Piece& p : pieces) p.release();
+    gpu.reset();
     return true;
 }
 
@@ -32,6 +58,10 @@ const char* SplitPart::run(LayerGraph::Batch b, const Results& r) {
     constexpr int ALONE = 128;
     Session::Use use(*session);
     if (!experts && !graph->trial) return "nobody computes the experts";
+    if (gpu_attention) {
+        if (const char* s = open_gpu()) return s;
+        npu->gpu = gpu.get();
+    }
     if (b.streams || b.out || b.taps) return "this reader has no separate layers";
     const LayerGraph::Batch whole = b;
     if (whole.logits) r.logits->clear();

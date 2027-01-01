@@ -66,7 +66,7 @@ static std::unique_ptr<Reader> make_reader(HostOptions::Read read, const HostOpt
         parts.push_back(std::make_unique<NpuPart>());
         return std::make_unique<GraphReader>("NPU", Reader::Cost{380, 1.4}, std::move(parts));
     case HostOptions::ON_NPU_AND_CPU:
-        parts.push_back(std::make_unique<SplitPart>());
+        parts.push_back(std::make_unique<SplitPart>(o.gpu_attention));
         return std::make_unique<GraphReader>("NPU and CPU", Reader::Cost{400, 1.2}, std::move(parts));
     case HostOptions::ON_GPU:
         parts.push_back(std::make_unique<GpuPart>(0, GpuPart::MAX_TOKENS, o.gpu_writes));

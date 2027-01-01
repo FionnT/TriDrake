@@ -60,6 +60,8 @@ Without a question it starts a conversation. In it:
   --gpu                on the GPU alone; the NPU is not used
   --npu-cpu            on NPU and CPU: the CPU computes the experts, the NPU everything else, and the CPU writes. TriDrake does this by itself
                        where NPU and GPU cannot use enough memory for the whole model, on computers with 32 GB
+  --gpu-attn           with --npu-cpu: the attention of the sparse layers runs on the GPU, which then holds their cache; for
+                       contexts too long for the NPU's address window
   --mode quiet         the GPU writes: usually faster than the CPU and much cooler. NPU and GPU read long texts a little more slowly than in the other mode,
                        because the GPU needs the whole model for writing. With --gpu: without the NPU. --write-gpu is the same.
                        This is the default for contexts of up to 262144 tokens
@@ -337,6 +339,8 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             o.npu = true;
         else if (k == "--npu-cpu")
             o.npu_cpu = true;
+        else if (k == "--gpu-attn")
+            o.host.gpu_attention = true;
         else if (k == "--gpu")
             o.gpu = true;
         else if (k == "--write-gpu") // also what became of "--mode quiet" (settings.cpp)
