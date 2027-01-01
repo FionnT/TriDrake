@@ -285,7 +285,8 @@ Measured with `--gpu-attn-q4` at 70,000 tokens: 551 t/s read against 423 t/s wit
 V), writing 35.8 t/s with drafts; lab `nll` at 8192 tokens +1.01 % (error bar 0.86 %) against +0.84 % (0.83 %)
 with Q8_0; `--check` at 262,144 tokens: −1.9 ± 1.9 % against the CPU (Q8_0: −1.4 ± 1.8 %).
 
-At 1M tokens on a 32 GB machine it still does not fit: the reader's Q4_0 cache is 6.4 GB, the writer's own Q8_0
-cache 10.9 GB, the model 20.1 GB and the NPU 1.5 GB — about 17 GB of cache where roughly 6 GiB is free after
-the model is warm. A shared Q4_0 cache, which the writer's attention would have to read itself (attend8.h is
-Q8_0 only), is what 1M needs next.
+At 1M tokens (the context cap is now 1,048,576) this machine is about a gigabyte short: the guard wants 26.5 GiB
+free for the model (18.7 GiB), the reader's Q4_0 cache (6.4 GB) and 1.6 GiB of room, and 25.4 to 26.1 GiB are
+free. The writer's own Q8_0 cache, 10.9 GB at 1M, is committed but only the rows written are touched. On a
+64 GB machine, or with a shared Q4_0 cache that the writer's attention reads itself (attend8.h is Q8_0 only),
+1M fits.

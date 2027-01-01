@@ -402,8 +402,8 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         fputs("--serve takes no question, --file, --image, --system or --load: programs send their own\n", stderr);
         return false;
     }
-    if (o.host.context < 1024 || o.host.context > 524288) {
-        fputs("--ctx must be between 1024 and 524288\n", stderr);
+    if (o.host.context < 1024 || o.host.context > 1048576) {
+        fputs("--ctx must be between 1024 and 1048576\n", stderr);
         return false;
     }
     if (o.cpu + o.npu + o.gpu + o.both + o.npu_cpu > 1) {
