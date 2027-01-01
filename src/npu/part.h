@@ -1,6 +1,7 @@
 // The NPU as part of a reader (docs/NPU.md). ggml.dll is loaded only when it is used.
 #pragma once
 #include "accel/part.h"
+#include "gpu/attn.h"
 #include "npu/graph.h"
 
 namespace tridrake {
@@ -8,7 +9,22 @@ namespace tridrake {
 class NpuPart : public Part {
 public:
     // owner: the GPU, if it holds these layers too. from: the layers before that the CPU reads itself (StreamReader)
-    explicit NpuPart(int to = N_LAYER, const Part* owner = nullptr, int from = 0) : Part("NPU", from, to, from, owner) {}
+    // gpu_attention: the attention of the sparse layers runs on the GPU, with their cache in the GPU's memory; the NPU keeps
+    // everything else and its own cache is not allocated (--gpu-attn). gpu_attn_q4: Q4_0 keys and values in that cache.
+    explicit NpuPart(int to = N_LAYER, const Part* owner = nullptr, int from = 0, bool gpu_attention = false,
+                     bool gpu_attn_q4 = false)
+        : Part("NPU", from, to, from, owner), gpu_attention(gpu_attention), gpu_attn_q4(gpu_attn_q4) {
+        state.no_cache = gpu_attention;
+    }
+
+    // The GPU's attention, opened before the first batch: its cache is as long as the NPU's state. nullptr on error.
+    const char* open_gpu();
+    // with --gpu-attn the cache is in the GPU's memory, which the CPU sees too: the writer uses it in place
+    bool cache_lendable() const override { return gpu_attention || Part::cache_lendable(); }
+
+    bool gpu_attention = false, gpu_attn_q4 = false;
+    std::unique_ptr<GpuAttn> gpu; // nullptr until the GPU's attention is opened
+    std::string gpu_error;        // why the GPU's attention could not be opened
 
     // Room for the layers [from, to) that the NPU reads out of slots instead of holding them: one slot for each kind of layer there.
     // Returns an error text, or nullptr. Needs the weights of the resident layers to be there already.
@@ -61,6 +77,7 @@ protected:
     int fresh_rows(int rows) override;
     std::unique_ptr<LayerGraph> make_graph() override;
     const char* take_working_memory() override;
+    bool before_close() override;
 
     virtual const char* measure(size_t& size) { return npu->measure(size); }
 

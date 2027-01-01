@@ -311,3 +311,40 @@ with 2.1 GiB free after opening the reader and 4.5 GiB of graphics memory in use
 free, "memory is running low" during the read. At 1M the reader leaves 0.2 GiB free and 7.7 GiB in use. The
 ceiling is the machine's RAM: the model takes 20.1 GB, the Q4_0 cache 6.4 KB a token, and TriDrake wants 1.5
 GiB free while it reads.
+
+## Reading a streamed model with the GPU's attention (--stream --gpu-attn)
+
+`--stream` and `--gpu-attn` work together: the stream reader ([STREAM.md](STREAM.md)) reads the model, the CPU takes
+the first two layers and the NPU holds the rest, shifting the layers it cannot hold in through slots; the ten sparse
+layers' attention runs on the GPU, with its cache in the GPU's memory, and the writer reads that cache in place.
+`NpuPart` owns the GPU attention for both readers (`open_gpu`, `cache_lendable`), so the split and the stream reader
+share it; `StreamReader::lends_cache` and `lend_cache` hand the GPU's cache to the engine, and `hand_over()` and
+`take()` then copy no keys and values: they are the same memory.
+
+Asked for, `--stream` is used even where the model fits on the NPU alone (the raised limit): the plan keeps as many
+layers resident as the room allows and the CPU reads only the first two. It is no longer pre-empted by the
+small-computer heuristic (`free_choice`).
+
+Measured on the 35B (Huihui's Q4_0), `--check`, 4096 tokens read, graphics limit raised to 25.3 GiB:
+
+| | --stream | --stream --gpu-attn-q4 |
+|---|---:|---:|
+| layers: resident / shifted / CPU | 34 / 4 / 2 | 34 / 4 / 2 |
+| read, ctx 4608 | | 348 t/s |
+| read, ctx 32768 | 772 t/s | 358 t/s |
+| read, ctx 131072 | 784 t/s | 339 t/s |
+| read, ctx 262144 | fails: memory is running low | 339 t/s |
+| perplexity against the CPU | +1.8 ± 2.4 % | +0.9 ± 2.1 % |
+
+At the limit this machine has without the raised one (15.8 GiB): 24 resident, 14 shifted, 630 t/s without
+`--gpu-attn` (+3.8 ± 3.6 %) and 327 t/s with it (+3.3 ± 2.2 %) at 4,608 tokens.
+
+So at the raised limit `--stream` alone is the faster reader for as long as the NPU's cache fits beside the weights
+(up to 131,072 tokens here); from 262,144 tokens its Q8_0 cache in the NPU's share leaves too little RAM for the
+images and the read fails, where `--gpu-attn-q4` reads at 339 t/s with the cache in the GPU's memory, half as large.
+Past that the stream reader's images are what runs out: at 507,904 tokens (7 shifted layers, 3.3 GiB of images)
+and at 1M (19 shifted, 9 GiB) the read stops with "memory is running low", where the split with `--gpu-attn-q4`
+still reads at 507,904. So the combination's range here is 262,144 tokens, and the split's is 507,904.
+
+The stream reader needs a file whose expert tensors are of one kind: Huihui's Q4_0 reads correctly, the Uncensored
+Q4_0 (mixed Q4_0, Q8_0, Q5_0, Q4_1) gives NaN with `--stream` — the same on the branch as it came from upstream.

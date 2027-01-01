@@ -62,7 +62,7 @@ constexpr int BEST_SPLIT = 27, CPU_PREFIX = 14;
 static std::unique_ptr<Reader> make_reader(HostOptions::Read read, const HostOptions& o, int npu_layers,
                                            GpuPart*& writing, std::function<double()> reserve, int partial = 0) {
     std::vector<std::unique_ptr<Part>> parts;
-    if (partial) return std::make_unique<StreamReader>(partial);
+    if (partial) return std::make_unique<StreamReader>(partial, o.gpu_attention, o.gpu_attn_q4);
     switch (read) {
     case HostOptions::ON_NPU:
         if (!o.own_graph) return std::make_unique<LlamaReader>();
@@ -148,16 +148,19 @@ bool Host::open_reader(const HostOptions& o) {
     if (read == HostOptions::ON_NPU_AND_CPU) gb = M.shared_gb(0, N_LAYER, false) + cache_gb(o.context, o.gpu_attention);
     encoder_fits = gb + ENCODER_GB <= alone_gb; // both_gb leaves enough room in any case
     int partial = 0;
-    if (read != HostOptions::CPU_ONLY && gb > alone_gb && o.stream) {
-        // --stream: the CPU reads the first layers itself and the NPU shifts the rest of them in, so that the model fits. Layers 20 and up are where the drafter
-        // reads its features from, and the n-gram layer 1 needs the CPU's own input: at most the layers before 20.
+    if (read != HostOptions::CPU_ONLY && o.stream) {
+        // --stream is explicit, so the stream reader is used even where the model would fit on the NPU alone (the raised limit):
+        // it then keeps as many layers resident as the room allows and shifts the rest in through slots, the CPU reading the
+        // first two. Layers 20 and up are where the drafter reads its features from, and the n-gram layer 1 needs the CPU's own
+        // input: at most the layers before 20.
         constexpr double GIB = 1.073741824; // in GB
         constexpr int MOST_PARTIAL = 20;
         std::vector<double> weights;
         for (int l = 0; l < N_LAYER; ++l) weights.push_back(M.shared_gb(l, l + 1) / GIB);
-        partial = layers_for_cpu(room.limit - room.used, weights, cache_gb(o.context) / GIB, o.encoder.empty() ? 0 : ENCODER_GB,
-                                 MOST_PARTIAL);
-        partial = partial < 2 ? 0 : partial; // layer 1 is the CPU's
+        const int fit = layers_for_cpu(room.limit - room.used, weights, cache_gb(o.context, o.gpu_attention) / GIB,
+                                       o.encoder.empty() ? 0 : ENCODER_GB, MOST_PARTIAL);
+        partial = fit ? std::max(fit, 2) : 0; // the stream reader wants two layers at least: layer 1 is the n-gram layer
+        if (partial) read = HostOptions::ON_NPU; // the stream reader's read mode
     }
     if (read != HostOptions::CPU_ONLY && gb > alone_gb) {
         if (partial) {

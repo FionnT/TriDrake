@@ -34,7 +34,9 @@ static void pack_history(const float* ring, int n, ggml_tensor* t) {
     }
 }
 
-StreamReader::StreamReader(int cpu_layers) : Reader("NPU and CPU"), cpu_layers(std::clamp(cpu_layers, 2, N_LAYER - 1)) {}
+StreamReader::StreamReader(int cpu_layers, bool gpu_attention, bool gpu_attn_q4)
+    : Reader("NPU and CPU"), cpu_layers(std::clamp(cpu_layers, 2, N_LAYER - 1)), gpu_attention(gpu_attention),
+      gpu_attn_q4(gpu_attn_q4) {}
 
 Reader::Cost StreamReader::cost() const {
     // the CPU reads its two layers and the NPU the others at the same time, and the NPU pays a copy for every layer it shifts in
@@ -59,7 +61,7 @@ bool StreamReader::open(const char*, int ctx, Model& M) {
     // With an image of each shifted-in layer the CPU needs no tiles of its own for them: it writes with the images, and a refill is a copy.
     // That is what makes the images affordable: 13 of them cost the same RAM as the 13 layers of tiles they replace.
     images_here = true;
-    part = std::make_unique<NpuPart>(N_LAYER, nullptr, stream_from);
+    part = std::make_unique<NpuPart>(N_LAYER, nullptr, stream_from, gpu_attention, gpu_attn_q4);
     npu = static_cast<NpuPart*>(part.get());
     part->weights_from = resident_from;
     if (const char* s = part->open(M, most, most, session)) {
@@ -265,17 +267,19 @@ void StreamReader::hand_over(Engine& e) {
                 memcpy(e.index_raw + (size_t(a) * Engine::RING + (p & (Engine::RING - 1))) * Engine::DIM,
                        (const float*) s.index_raw[a]->data + size_t(p % BLOCK) * Engine::DIM, Engine::DIM * sizeof(float));
         });
-        // the rows before `synced` are the same in both: they were copied over once
-        if (n > synced) {
+        // the rows before `synced` are the same in both: they were copied over once. With --gpu-attn the engine's cache is
+        // this very memory (lend_cache), so there is nothing to copy at all.
+        if (!e.cache.uses((const uint8_t*) s.keys[a]->data) && n > synced) {
             const int from = synced;
-            bytes += 2 * size_t(n - from) * KvCache::ROW_BYTES;
-            work.push_back([&e, &s, a, from, n] {
-                memcpy(e.cache.key(a, 0, 0) + size_t(from) * KvCache::ROW_BYTES,
-                       (const uint8_t*) s.keys[a]->data + size_t(from) * KvCache::ROW_BYTES, size_t(n - from) * KvCache::ROW_BYTES);
+            const size_t row = e.cache.row_bytes();
+            bytes += 2 * size_t(n - from) * row;
+            work.push_back([&e, &s, a, from, n, row] {
+                memcpy(e.cache.key(a, 0, 0) + size_t(from) * row, (const uint8_t*) s.keys[a]->data + size_t(from) * row,
+                       size_t(n - from) * row);
             });
-            work.push_back([&e, &s, a, from, n] {
-                memcpy(e.cache.value(a, 0, 0) + size_t(from) * KvCache::ROW_BYTES,
-                       (const uint8_t*) s.values[a]->data + size_t(from) * KvCache::ROW_BYTES, size_t(n - from) * KvCache::ROW_BYTES);
+            work.push_back([&e, &s, a, from, n, row] {
+                memcpy(e.cache.value(a, 0, 0) + size_t(from) * row,
+                       (const uint8_t*) s.values[a]->data + size_t(from) * row, size_t(n - from) * row);
             });
         }
     }
@@ -303,6 +307,18 @@ bool StreamReader::give(Engine& e, Drafter* d) {
     if (d) give_features(*d);
     draft_ms = now_ms() - t;
     return true;
+}
+
+void StreamReader::lend_cache(Engine& e) {
+    if (!part) return;
+    uint8_t *k[N_SPARSE], *v[N_SPARSE];
+    for (int a = 0; a < N_SPARSE; ++a) {
+        k[a] = (uint8_t*) part->state.keys[a]->data;
+        v[a] = (uint8_t*) part->state.values[a]->data;
+    }
+    e.cache.attach(k, v, part->state.rows, part->state.keys[0]->type == GGML_TYPE_Q4_0);
+    e.wrote_from = INT_MAX;
+    user = &e;
 }
 
 bool StreamReader::take(Engine& e) {
@@ -336,14 +352,15 @@ bool StreamReader::take(Engine& e) {
                 memcpy((float*) s.index_raw[a]->data + size_t(p % BLOCK) * Engine::DIM,
                        e.index_raw + (size_t(a) * Engine::RING + (p & (Engine::RING - 1))) * Engine::DIM, Engine::DIM * sizeof(float));
         });
-        if (n > from) {
-            work.push_back([&e, &s, a, from, n] {
-                memcpy((uint8_t*) s.keys[a]->data + size_t(from) * KvCache::ROW_BYTES, e.cache.key(a, 0, 0) + size_t(from) * KvCache::ROW_BYTES,
-                       size_t(n - from) * KvCache::ROW_BYTES);
+        if (!e.cache.uses((const uint8_t*) s.keys[a]->data) && n > from) {
+            const size_t row = e.cache.row_bytes();
+            work.push_back([&e, &s, a, from, n, row] {
+                memcpy((uint8_t*) s.keys[a]->data + size_t(from) * row, e.cache.key(a, 0, 0) + size_t(from) * row,
+                       size_t(n - from) * row);
             });
-            work.push_back([&e, &s, a, from, n] {
-                memcpy((uint8_t*) s.values[a]->data + size_t(from) * KvCache::ROW_BYTES,
-                       e.cache.value(a, 0, 0) + size_t(from) * KvCache::ROW_BYTES, size_t(n - from) * KvCache::ROW_BYTES);
+            work.push_back([&e, &s, a, from, n, row] {
+                memcpy((uint8_t*) s.values[a]->data + size_t(from) * row, e.cache.value(a, 0, 0) + size_t(from) * row,
+                       size_t(n - from) * row);
             });
         }
     }

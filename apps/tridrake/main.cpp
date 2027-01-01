@@ -61,7 +61,8 @@ Without a question it starts a conversation. In it:
   --npu-cpu            on NPU and CPU: the CPU computes the experts, the NPU everything else, and the CPU writes. TriDrake does this by itself
                        where NPU and GPU cannot use enough memory for the whole model, on computers with 32 GB
   --gpu-attn           the attention of the sparse layers runs on the GPU, which then holds their cache; reads on NPU and
-                       CPU (--npu-cpu is implied); for contexts too long for the NPU's address window
+                       CPU (--npu-cpu is implied), or with --stream in the stream reader; for contexts too long for the
+                       NPU's address window
   --gpu-attn-q4        the same, with Q4_0 keys and values in that cache (half the memory, a little less accurate); --gpu-attn
                        takes Q4_0 by itself when Q8_0 would not fit
   --mode quiet         the GPU writes: usually faster than the CPU and much cooler. NPU and GPU read long texts a little more slowly than in the other mode,
@@ -72,7 +73,9 @@ Without a question it starts a conversation. In it:
   --npu-layers <n>     how many of the 40 layers the NPU reads, the GPU reads the others (default: 27, or what there is room for)
   --stream             a model that is a little too large for NPU and GPU together: the CPU reads the first two layers, and the NPU the other
                        38, shifting the ones between them into its own memory as it goes (docs/STREAM.md). Reading is then slower than with the
-                       whole model on the NPU, and 4 to 5 times faster than on the CPU alone. The CPU still writes
+                       whole model on the NPU, and 4 to 5 times faster than on the CPU alone. The CPU still writes. Asked for, it is used
+                       even where the model fits, keeping as many layers resident as the room allows; --gpu-attn then puts the sparse
+                       layers' attention on the GPU
   --cpu                use only the CPU
   --no-drafts          write one token at a time
   --check              tests on this computer whether NPU and GPU compute correctly, and how fast, and prints a report without personal data.
@@ -435,11 +438,11 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         return false;
     }
     const bool alone = o.npu || (!o.both && !o.host.own_graph); // llama.cpp's reader has no part for the GPU
-    o.host.read = o.cpu       ? HostOptions::CPU_ONLY
-                  : o.gpu     ? HostOptions::ON_GPU
-                  : o.npu_cpu ? HostOptions::ON_NPU_AND_CPU
-                  : alone     ? HostOptions::ON_NPU
-                              : HostOptions::ON_BOTH;
+    o.host.read = o.cpu                        ? HostOptions::CPU_ONLY
+                  : o.gpu                      ? HostOptions::ON_GPU
+                  : o.npu_cpu && !o.host.stream ? HostOptions::ON_NPU_AND_CPU // --stream has a reader of its own
+                  : alone                      ? HostOptions::ON_NPU
+                                               : HostOptions::ON_BOTH;
     o.asked = o.host.read;
     if (!env("TRIDRAKE_NO_NPU", "").empty())
         without_npu(o, "the NPU does not work, so TriDrake goes on without it. Restarting Windows usually helps\n");
@@ -447,7 +450,7 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
     if (gpu_reads && !write && !write_cpu && env("TRIDRAKE_WRITE", "").empty()) {
         o.host.gpu_writes = quiet_suits(o.host.context, std::popcount(cores().fast));
         // six fast cores write too slowly, so there the GPU writes even if the NPU reads little
-        o.host.free_choice = !o.both && !o.gpu && std::popcount(cores().fast) >= 10;
+        o.host.free_choice = !o.both && !o.gpu && !o.host.stream && std::popcount(cores().fast) >= 10; // --stream is a choice of its own
         if (!o.host.gpu_writes)
             o.notes +=
                 "note: for a context of more than 262,144 tokens TriDrake takes the long-context mode: the CPU "

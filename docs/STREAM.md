@@ -147,3 +147,11 @@ The model does not fit in what NPU and GPU may use (14.9 of 19.9 GB)
     a graph's build is 3 ms of a 2,450 ms batch, and the mask makes it
     depend on the batch's position
 ```
+
+## With the GPU's attention (--gpu-attn)
+
+`--stream --gpu-attn` (or `--gpu-attn-q4`) puts the sparse layers' attention on the GPU, with its cache in the
+GPU's memory, which the CPU sees too: the stream reader hands that cache to the engine and copies no keys or
+values at hand-over. The NPU's window then holds no cache, and at a raised graphics limit `--gpu-attn-q4` reads at
+262,144 tokens where `--stream` alone runs out of RAM. Measured numbers are in [NPU.md](NPU.md#reading-a-streamed-model-with-the-gpus-attention---stream---gpu-attn).
+Asked for, `--stream` is used even where the model fits, keeping as many layers resident as the room allows.

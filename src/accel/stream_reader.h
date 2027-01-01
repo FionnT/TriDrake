@@ -22,7 +22,8 @@ class NpuPart;
 class StreamReader : public Reader {
 public:
     // cpu_layers: layers [0, cpu_layers) that the CPU would read whole without the slots; 2 at least, the n-gram layer is the CPU's
-    explicit StreamReader(int cpu_layers);
+    // gpu_attention, gpu_attn_q4: the sparse layers' attention on the GPU, with its cache in the GPU's memory (--gpu-attn)
+    explicit StreamReader(int cpu_layers, bool gpu_attention = false, bool gpu_attn_q4 = false);
 
     ~StreamReader() override { close(); }
 
@@ -34,6 +35,10 @@ public:
 
     bool takes() const override { return true; }
     bool take(Engine& e) override;
+
+    // With --gpu-attn the cache is the GPU's, which the CPU sees too: the engine uses it in place
+    bool lends_cache() const override { return part && part->cache_lendable(); }
+    void lend_cache(Engine& e) override;
 
     void engine_ready(Engine& e) override { eng = &e; }
 
@@ -74,6 +79,7 @@ private:
 
     std::unique_ptr<Part> part;
     NpuPart* npu = nullptr; // the same, for the slots
+    bool gpu_attention = false, gpu_attn_q4 = false;
     Model* model = nullptr;
     Engine* eng = nullptr;
     std::vector<float> flow; // the streams of two batches, for the NPU
