@@ -100,6 +100,18 @@ public:
 
     virtual void lend_cache(Engine&) {}
 
+    // StreamReader works together with the engine: it reads the first layers of every batch itself. Host calls this once the engine is there.
+    virtual void engine_ready(Engine&) {}
+
+    // Does read() move the engine on, too? Then its state is lost if the read fails, and the engine has to start again from nothing.
+    virtual bool moves_engine() const { return false; }
+
+    // The read is over, however it ended: a reader that computed a batch ahead of itself gives back what it did not need.
+    virtual void read_finished() {}
+
+    // How many of the first layers this reader leaves to the engine. 0: as many as Host worked out for the memory (StreamReader's prefix).
+    virtual int cpu_layers_here() const { return 0; }
+
     // Room for a text of so many tokens, if the cache can grow. false: there is none.
     virtual bool make_room(int /*tokens*/) { return true; }
 

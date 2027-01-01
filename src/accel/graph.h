@@ -34,6 +34,7 @@ public:
         const float* ngram = nullptr;           // [n][N_EMBD], rows of the n-gram table; needed for layer 1
         std::shared_ptr<const Positions> where; // of the whole text, if there are pictures in it
         int logits = 0;                         // for how many of the last tokens; only with to = N_LAYER
+        int weights = -1; // read the weights of this layer instead of each layer's own: one layer at a time out of a slot
         bool features = false;                  // keep what the drafter reads: the mixed streams that enter five layers
         float* out = nullptr; // where the streams after the last of these layers go; with to < N_LAYER
         bool taps = false;    // keep inner results for tap()
@@ -198,6 +199,7 @@ protected:
     ggml_context* c = nullptr;
     ggml_cgraph* g = nullptr;
     int pos = 0, n = 0;
+    int weight_at = -1; // from Batch::weights: the layer whose weights this graph reads, instead of each layer's own
     std::shared_ptr<const Positions> where;
     std::string err;
 

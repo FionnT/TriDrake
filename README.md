@@ -172,6 +172,7 @@ TriDrake was made and tested on one laptop, with the X2E-94-100 and 48 GB. It ta
 |---|---|
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | The parts, who owns what, and the rules that hold everywhere. Read this before changing code |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | What works, known problems, and what may come next |
+| [docs/STREAM.md](docs/STREAM.md) | The reader for a model that does not fit in what NPU and GPU may use: `--stream`, and the streamed read |
 | [docs/NPU.md](docs/NPU.md), [docs/GPU.md](docs/GPU.md) | How the two readers work, and what they were measured to do |
 | [docs/BUILDING.md](docs/BUILDING.md) | Libraries, paths and building |
 | [docs/MODELS.md](docs/MODELS.md) | Which versions of the model run, and how fast |

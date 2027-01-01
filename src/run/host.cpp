@@ -1,4 +1,5 @@
 #include "run/host.h"
+#include "accel/stream_reader.h"
 #include "accel/graph_reader.h"
 #include "accel/room.h"
 #include "base/cores.h"
@@ -57,9 +58,11 @@ constexpr int BEST_SPLIT = 27, CPU_PREFIX = 14;
 
 // Costs: see Reader::cost(). They fit messages of 40 to 1,537 tokens within 10 to 20%.
 // npu_layers: with NPU and GPU, those that the NPU reads. writing: set to the GPU's part if that is to write too. reserve: see GraphReader
+// partial: with --stream, how many layers the CPU would read if it read them whole; the reader shifts them into the NPU instead
 static std::unique_ptr<Reader> make_reader(HostOptions::Read read, const HostOptions& o, int npu_layers,
-                                           GpuPart*& writing, std::function<double()> reserve) {
+                                           GpuPart*& writing, std::function<double()> reserve, int partial = 0) {
     std::vector<std::unique_ptr<Part>> parts;
+    if (partial) return std::make_unique<StreamReader>(partial);
     switch (read) {
     case HostOptions::ON_NPU:
         if (!o.own_graph) return std::make_unique<LlamaReader>();
@@ -104,7 +107,8 @@ bool Host::open_reader(const HostOptions& o) {
     const double both_gb = room_for_model(room.limit, true), alone_gb = room_for_model(room.limit, false);
     HostOptions::Read read = o.read;
     double gb = M.shared_gb() + cache_gb(o.context, o.gpu_attention);
-    if ((read == HostOptions::ON_NPU || read == HostOptions::ON_BOTH) && gb > alone_gb && o.own_graph) {
+    if ((read == HostOptions::ON_NPU || read == HostOptions::ON_BOTH) && gb > alone_gb && o.own_graph && !o.stream) {
+        // --stream reads the layers the CPU cannot hold on the NPU (below) instead of leaving the experts to the CPU, so the split is not chosen
         fprintf(
             stderr,
             "weights and cache would take %.1f GB, more than NPU and GPU can use here (%.1f): the NPU reads, but the "
@@ -143,13 +147,32 @@ bool Host::open_reader(const HostOptions& o) {
     }
     if (read == HostOptions::ON_NPU_AND_CPU) gb = M.shared_gb(0, N_LAYER, false) + cache_gb(o.context, o.gpu_attention);
     encoder_fits = gb + ENCODER_GB <= alone_gb; // both_gb leaves enough room in any case
+    int partial = 0;
+    if (read != HostOptions::CPU_ONLY && gb > alone_gb && o.stream) {
+        // --stream: the CPU reads the first layers itself and the NPU shifts the rest of them in, so that the model fits. Layers 20 and up are where the drafter
+        // reads its features from, and the n-gram layer 1 needs the CPU's own input: at most the layers before 20.
+        constexpr double GIB = 1.073741824; // in GB
+        constexpr int MOST_PARTIAL = 20;
+        std::vector<double> weights;
+        for (int l = 0; l < N_LAYER; ++l) weights.push_back(M.shared_gb(l, l + 1) / GIB);
+        partial = layers_for_cpu(room.limit - room.used, weights, cache_gb(o.context) / GIB, o.encoder.empty() ? 0 : ENCODER_GB,
+                                 MOST_PARTIAL);
+        partial = partial < 2 ? 0 : partial; // layer 1 is the CPU's
+    }
     if (read != HostOptions::CPU_ONLY && gb > alone_gb) {
-        fprintf(stderr,
-                "weights and cache would take %.1f GB, more than NPU and GPU can use here (%.1f): the CPU reads\n", gb,
-                alone_gb);
-        read = HostOptions::CPU_ONLY;
-        if (!o.reader_optional) return false;
-        if (o.gpu_attention) fputs("--gpu-attn needs the NPU and CPU reader: the GPU does not compute the attention\n", stderr);
+        if (partial) {
+            // how many layers end up where is the reader's to say: it shifts most of the CPU's prefix into the NPU's memory (stream_reader.h)
+            fprintf(stderr, "weights and cache would take %.1f GB, more than NPU and GPU can use here (%.1f): --stream reads\n", gb, alone_gb);
+            read = HostOptions::ON_NPU;
+        } else {
+            fprintf(stderr,
+                    "weights and cache would take %.1f GB, more than NPU and GPU can use here (%.1f): the CPU reads\n", gb,
+                    alone_gb);
+            read = HostOptions::CPU_ONLY;
+            if (!o.reader_optional) return false;
+            if (o.gpu_attention)
+                fputs("--gpu-attn needs the NPU and CPU reader: the GPU does not compute the attention\n", stderr);
+        }
     }
     npu_layers = o.npu_layers ? std::min(o.npu_layers, N_LAYER - 1) : BEST_SPLIT;
     if (read == HostOptions::ON_BOTH && o.gpu_writes) {
@@ -179,7 +202,7 @@ bool Host::open_reader(const HostOptions& o) {
     for (;;) {
         GpuPart* writing = nullptr;
         reader = make_reader(read, o, npu_layers, writing,
-                             [this] { return GROWN_RESERVE + (eyes ? eyes->will_take() : 0); });
+                             [this] { return GROWN_RESERVE + (eyes ? eyes->will_take() : 0); }, partial);
         if (!reader) {
             npu_layers = 0;
             return true;
@@ -197,6 +220,7 @@ bool Host::open_reader(const HostOptions& o) {
             opener = 0;
         }
         if (!with_reader || read != HostOptions::ON_BOTH || !writing) npu_layers = 0;
+        partial_layers = with_reader ? partial : 0; // npu_layers stays 0: it counts the GPU writer's layers, and the GPU does not write here
         if (with_reader && writing)
             writer = std::make_unique<GpuWriter>(static_cast<GraphReader&>(*reader), *writing, M);
         if (with_reader || !o.reader_optional) return with_reader;
@@ -241,12 +265,15 @@ bool Host::open(const HostOptions& o) {
     if (!open_reader(o)) return false;
     const double t = now_ms();
     if (!with_reader && !M.rows_will_do() && !M.L[0].gate_tiles) M.tile_here();
+    else if (partial_layers) // the NPU holds the others, and the CPU uses its copy of them
+        M.tile_here(0, reader->cpu_layers_here() ? reader->cpu_layers_here() : partial_layers);
     M.warm();
     warm_ms = now_ms() - t;
     const bool lent = with_reader && reader->lends_cache();
     engine = std::make_unique<Engine>(M, o.context, o.cores, o.qos, !lent, o.spin);
     if (lent) reader->lend_cache(*engine);
     if (with_reader) reader->compute_on(*engine);
+    if (partial_layers) reader->engine_ready(*engine);
     engine->writer = writer.get();
     if (!o.draft.empty()) drafter = std::make_unique<Drafter>(o.draft, *engine, 0);
     if (writer && drafter) writer->prepare(*drafter);

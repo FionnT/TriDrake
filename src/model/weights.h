@@ -93,15 +93,16 @@ struct Model {
         bool pairs = false; // math/tiles.h
     };
 
-    bool share(const std::map<std::string, TilesAt>& at);
-    int share_layer(int layer,
-                    const std::map<std::string, TilesAt>& at); // only one. Returns how many samples are wrong
+    // layers [from, to) only, for a reader that holds the other ones elsewhere (StreamReader). verify: pack a few tiles of each weight out of
+    // the file and compare them with what `at` holds; false for tiles that came from the device, which the library has laid out itself
+    bool share(const std::map<std::string, TilesAt>& at, int from = 0, int to = N_LAYER, bool verify = true);
+    int share_layer(int layer, const std::map<std::string, TilesAt>& at, bool verify = true); // only one. Returns how many samples are wrong
     // Matrices of 4 bits outside the experts: some have a minimum. Then all become tiles with one, because the GPU's programs take one form.
     bool minimums = false;
     bool eight_bits = false; // some of those matrices have 8 bits
     ggml_type tiles_of(const ggml_tensor* t, bool expert) const;
     bool rows_will_do() const; // the CPU can compute with the experts as they are in the file
-    void tile_here();          // without NPU and GPU: build the same tiles in ordinary memory from the file
+    void tile_here(int from = 0, int to = N_LAYER); // without NPU and GPU: build the same tiles in ordinary memory from the file
     // what the NPU and GPU need for the weights of these layers, the experts as tiles; with the last layer for the output head too.
     // experts = false: without what the CPU computes for the NPU, the experts and the output head
     double shared_gb(int from = 0, int to = N_LAYER, bool experts = true) const;

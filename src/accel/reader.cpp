@@ -64,6 +64,7 @@ bool Reader::read(const std::vector<int>& all, int want) {
     const Awake awake;
     const double t = now_ms();
     int good = read_batches(all, want);
+    read_finished();
     if (!drain()) {
         good = -1;
         stopped = false;

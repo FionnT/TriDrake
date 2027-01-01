@@ -41,6 +41,8 @@ struct HostOptions {
     bool own_graph = true; // on the NPU: with our own graph, not llama.cpp's
     bool reader_optional =
         false; // if the reader cannot be used, go on with less: the NPU without the GPU, or the CPU alone
+    // --stream: for a model that is a little too large for NPU and GPU together, the CPU reads the first layers and the NPU the rest
+    bool stream = false;
 
     // TRIDRAKE_MODEL, TRIDRAKE_DRAFT, TRIDRAKE_MMPROJ, TRIDRAKE_CTX, TRIDRAKE_CORES (such as 6-17 or 6-9,12), TRIDRAKE_QOS, TRIDRAKE_SPIN,
     // TRIDRAKE_NPU=own (default) or llama, TRIDRAKE_WRITE=cpu (default) or gpu, TRIDRAKE_SPLIT (npu_layers), TRIDRAKE_ROWS (first_rows),
@@ -68,6 +70,7 @@ struct Host {
     HostOptions::Read planned = HostOptions::CPU_ONLY;
     bool copies = true; // as in the options, for generate()
     int npu_layers = 0; // if the GPU writes: how many the NPU reads at first, the GPU reads the others
+    int partial_layers = 0; // with --stream: how many layers the CPU reads, the NPU the others. 0: not partial
     double warm_ms = 0;
 
 private:

@@ -231,6 +231,10 @@ Measured on an X2E-94-100 with 48 GB and Tiiny's version, plugged in, with the m
 
 If the GPU writes it needs all layers itself, and only 8 or 9 are left for the NPU. So on such a computer TriDrake lets the NPU read alone, as long as 2.3 GiB of RAM stay free beside it; otherwise NPU and CPU read as before (`choice_for_small` in `src/accel/room.h`). Nobody has tried this on a real computer with 32 GB yet.
 
+## A model a little too large [M]
+
+When the weights do not fit in what NPU and GPU may use, `--stream` reads them: the CPU takes the first two layers, the NPU the other 38, and the layers between them are shifted into the NPU's memory as the batch goes down the stack. That is a reader of its own with its own decisions, and it has its own document: [STREAM.md](STREAM.md). What it costs in accuracy: +1 to +3 %, against 111 to 145 tokens/s for the CPU alone.
+
 ## What it costs to give the NPU memory [M]
 
 Measured on 24 December by replacing the driver calls of GenieX's library inside our process with measured ones.

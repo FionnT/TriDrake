@@ -339,7 +339,7 @@ void Model::ngram_read(const int64_t* rows, size_t count, uint8_t* to) const {
     rows_missing = true;
 }
 
-int Model::share_layer(int l, const std::map<std::string, TilesAt>& at) {
+int Model::share_layer(int l, const std::map<std::string, TilesAt>& at, bool verify) {
     int bad = 0;
     Layer& y = L[l];
     const std::string b = "blk." + std::to_string(l) + ".ffn_";
@@ -361,6 +361,7 @@ int Model::share_layer(int l, const std::map<std::string, TilesAt>& at) {
         }
         *x.t = make_tiles(it->second.p, tile_type(x.m->type), x.in);
         x.t->pairs = it->second.pairs;
+        if (!verify) continue;
         std::vector<uint8_t> strip(x.t->strip);
         for (int k = 0; k < 6; ++k) {
             const int ex = (k * 97 + l * 13) % N_EXPERT, st = (k * 7 + l) % (x.rows / 32),
@@ -374,17 +375,17 @@ int Model::share_layer(int l, const std::map<std::string, TilesAt>& at) {
     return bad;
 }
 
-bool Model::share(const std::map<std::string, TilesAt>& at) {
+bool Model::share(const std::map<std::string, TilesAt>& at, int from, int to, bool verify) {
     int bad = 0;
-    for (int l = 0; l < N_LAYER; ++l) bad += share_layer(l, at);
+    for (int l = from; l < to; ++l) bad += share_layer(l, at, verify);
     if (bad) {
         fprintf(stderr, "%d sample tiles of the experts differ from the file\n", bad);
-        for (auto& y : L) y.gate_tiles = y.up_tiles = y.down_tiles = {};
+        for (int l = from; l < to; ++l) L[l].gate_tiles = L[l].up_tiles = L[l].down_tiles = {};
     }
     return !bad;
 }
 
-void Model::tile_here() {
+void Model::tile_here(int from, int to) {
     std::map<std::string, TilesAt> at;
 
     struct W {
@@ -394,7 +395,7 @@ void Model::tile_here() {
     };
 
     std::vector<W> w;
-    for (int l = 0; l < N_LAYER; ++l) {
+    for (int l = from; l < to; ++l) {
         Layer& y = L[l];
         const std::string b = "blk." + std::to_string(l) + ".ffn_";
 
@@ -437,7 +438,7 @@ void Model::tile_here() {
             }
         });
     for (auto& t : th) t.join();
-    share(at);
+    share(at, from, to);
 }
 
 ggml_type Model::tiles_of(const ggml_tensor* t, bool expert) const {

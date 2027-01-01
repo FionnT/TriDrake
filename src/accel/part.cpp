@@ -12,21 +12,22 @@ const char* Part::open(const Model& M, int rows, int most, Session& lock) {
     model = &M;
     device = find();
     if (!device.dev) return missing();
+    int graph_from = from; // the first layer whose weights this part holds
     if (owner) {
         if (const char* s = weights.borrow(M, device, owner->weights, from, to)) return s;
         if (const char* s = state.borrow(device, owner->state, fresh_rows(rows), to)) return s;
     } else {
-        if (const char* s =
-                weights.load(M, device, cpu_prefix ? cpu_prefix : first, to, to == N_LAYER, tiles_lent = from))
-            return s;
+        const int holds_from = weights_from >= 0 ? weights_from : (cpu_prefix ? cpu_prefix : first);
+        if (const char* s = weights.load(M, device, holds_from, to, to == N_LAYER, tiles_lent = from)) return s;
         if (const char* s = state.allocate(device, rows, fresh_rows(rows), first, to,
                                            first < from ? std::max(from, lends) : from, most))
             return s;
+        graph_from = holds_from;
     }
     backend = ggml_backend_dev_init(device.dev, nullptr);
     if (!backend) return "no backend";
     graph = make_graph();
-    graph->from = from;
+    graph->from = graph_from;
     graph->to = to;
     return nullptr;
 }
@@ -98,6 +99,8 @@ const char* Part::bring_up(bool lent) {
     for (size_t i = 0; i < x.size(); ++i) x[i] = 0.1f * std::sin(0.7f * i); // anything but zeros
     LayerGraph::Batch b;
     b.n = N;
+    b.from = graph->from; // the layers whose weights this part holds
+    b.to = to;
     if (lent && !state.outside())
         b.pos = state.rows - N; // outside: the first batch leaves the cache alone (NpuGraph::trial)
     (from ? b.streams : b.embedding) = x.data();
@@ -106,7 +109,7 @@ const char* Part::bring_up(bool lent) {
     std::vector<float> logits;
     state.clear();
     graph->trial = true;
-    if (run(b, {nullptr, &logits})) return "the first batch failed";
+    if (run(b, {nullptr, &logits})) return "the first batch failed"; // not run_range(): a split part overrides run()
     graph->trial = false;
     if (!buffers) buffers = state.bytes + graph->working_bytes();
     state.clear();
@@ -114,10 +117,18 @@ const char* Part::bring_up(bool lent) {
 }
 
 const char* Part::run(LayerGraph::Batch b, const Results& r) {
+    // graph->from, not from: a part whose first layers are shifted in through slots (accel/stream_reader.h) holds the weights from
+    // further up, and running the shifted-in ones here would read weights it does not have
+    b.from = graph ? graph->from : from;
+    b.to = to;
+    return run_range(b, r);
+}
+
+const char* Part::run_range(LayerGraph::Batch b, const Results& r) {
     Session::Use use(*session);
     const LayerGraph::Batch whole = b;
-    b.from = from;
-    b.to = to;
+    b.from = whole.from;
+    b.to = whole.to;
     double run_ms = 0, pick_ms = 0, build_ms = 0;
     int graphs = 0;
     for (int at = 0; at < whole.n; at += b.n) {
@@ -137,7 +148,7 @@ const char* Part::run(LayerGraph::Batch b, const Results& r) {
         build_ms += graph->build_ms;
         graphs += graph->graphs;
         for (int k = 0; wanted && k < Reader::FEATURES; ++k) {
-            if (Reader::feature_layer(k) < from || Reader::feature_layer(k) >= to) continue;
+            if (Reader::feature_layer(k) < whole.from || Reader::feature_layer(k) >= whole.to) continue;
             std::vector<float>& kept = r.features[k];
             const size_t had = kept.size();
             kept.resize(had + size_t(wanted) * N_EMBD);
@@ -145,7 +156,7 @@ const char* Part::run(LayerGraph::Batch b, const Results& r) {
         }
     }
     spent_ms += run_ms;
-    if (whole.logits && to == N_LAYER) {
+    if (whole.logits && whole.to == N_LAYER) {
         r.logits->resize(size_t(whole.logits) * N_VOCAB);
         graph->logits(r.logits->data());
     }

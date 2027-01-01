@@ -51,9 +51,11 @@ ggml_tensor* LayerGraph::keep(ggml_tensor* t, const char* name, int l) {
 }
 
 ggml_tensor* LayerGraph::weight(int l, const char* name) {
-    ggml_tensor* t = W.get(l, name);
+    ggml_tensor* t = W.get(weight_at >= 0 ? weight_at : l, name);
     if (!t) {
         if (err.empty()) err = std::string("weight not loaded: ") + name + " of layer " + std::to_string(l);
+        if (getenv("TRIDRAKE_TRACE"))
+            fprintf(stderr, "  weight not loaded: blk.%d.%s (asked for layer %d)\n", weight_at >= 0 ? weight_at : l, name, l);
         t = ggml_new_tensor_2d(c, GGML_TYPE_F32, N_EMBD, N_EMBD);
     }
     return t;
@@ -437,6 +439,7 @@ const char* LayerGraph::start(const Batch& b) {
     if (b.n < 1 || b.pos + b.n > S.rows) return "the text does not fit into the cache";
     pos = b.pos;
     n = b.n;
+    weight_at = b.weights;
     where = b.where;
     taps = b.taps;
     run_ms = pick_ms = 0;
