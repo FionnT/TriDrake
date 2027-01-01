@@ -119,6 +119,7 @@ try {
     Invoke-Tool 'start tridrake.exe' { & "$package\tridrake.exe" --help | Select-Object -First 1 }
 } finally { $env:PATH = $old }
 
+Write-PackageList $package # now everything is there
 $file = "$Work\$name.zip"
 Compress-Archive -Path $package -DestinationPath $file -Force
 "$((Get-FileHash $file -Algorithm SHA256).Hash.ToLower())  $name.zip" | Set-Content "$file.sha256" -Encoding ascii

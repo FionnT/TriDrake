@@ -46,6 +46,8 @@ To see that it notices a fault: unpack the package, take `ggml-opencl.dll` out, 
 
 `tests/package/check.ps1` checks all this with made-up packages, and that the links in our README lead to something in the package; `test.ps1 -Unit` runs it, and `tests/installer/check.ps1` for `get-models.ps1`.
 
+**Updates:** `tests/update/check.py` lets the real program update itself from made-up releases on a server of its own, in a folder of its own, and breaks them in every way that came to mind. `test.ps1 -Unit` runs it with the build from source, `-Package` with the package's program. In both cases it must leave exactly the new version or exactly the old one.
+
 ## What must hold
 
 - **Pass widths and drafts change nothing.** `widths` compares logits bit by bit, `draft` compares the text. The `write` job does both for the GPU. A single difference is a bug, not noise.

@@ -105,6 +105,16 @@ In the first minute the CPU works alone, which is slow for long texts; then NPU 
 
 **From other machines:** at first only programs on this computer can reach the server. With `--host 0.0.0.0 --api-key <your key>` others in your network can use it too, chat page included, once Windows' firewall lets them in. The connection is not encrypted, so never open the port to the internet: [docs/SERVER.md](docs/SERVER.md#from-other-machines).
 
+### Updates
+
+*Comes with the next release; version 0.3.0 cannot do this yet.*
+
+When it starts in a window, TriDrake asks GitHub whether there is a newer version, and then asks you whether you want it. `.\tridrake.exe --update` does the same at any time.
+
+An update downloads about 8 MB and replaces only TriDrake's own files. Your models and `tridrake.json` stay as they are. If the update fails, everything stays as it was. The old version waits in the folder `previous-version` until the new one has loaded the model for the first time, and is then deleted.
+
+Nothing about you or your computer is sent, but GitHub sees your internet address, as with every visit. `"no-update-check": true` in `tridrake.json` turns the question off.
+
 ### If Windows says that a DLL was not found
 
 `tridrake.exe` needs the DLLs that lie next to it in the unpacked folder.

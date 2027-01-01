@@ -74,6 +74,16 @@ A saved conversation (`src/run/saved.h`) is this table plus the tokens, written 
 8. **No silent fallback in tests.** A failed NPU read makes a measurement fail. Only the `tridrake` app may go on with less, the NPU without the GPU or the CPU alone, and it says so.
 9. **NPU and GPU memory together stay below 31.6 GiB,** and a page that both use counts twice. Above that, the GPU has returned wrong values without an error, and the NPU has slowed down or stopped ([GPU.md](GPU.md#memory-shared-with-the-npu)). A reader for the whole model takes about 26 GiB, so TriDrake never opens two of them. Reading together, each device holds only its own layers, 26 to 28 GiB in all, and the context is limited to 262,144 tokens.
 
+## Updates
+
+`src/run/update.*` and `apps/tridrake/offer.*`. The first process asks before the second one starts, so nothing is loaded yet and the NPU is not touched.
+
+- **Who is asked:** only somebody at a window. Without one, with a single question, with `--check` and in a build from source, TriDrake does not go to the internet.
+- **The question to GitHub** is one `HEAD` request to the page of the latest release, whose answer names the version. The start waits for it for 1.5 seconds at most.
+- **`package-files.txt`** lists a package's files with their checksums (`Write-PackageList` in `tests/package/package.ps1`). The new version is unpacked beside the old one, compared with its list and started with `--help` before anything is moved.
+- **The exchange** moves what the old list names to `previous-version` and then what the new one names into its place. If one file cannot be moved, all go back. Files that no list names are the user's. After the model has loaded, `previous-version` is deleted, except what the user has changed in it.
+- **What it does not protect from:** the checksum comes from the same place as the package. Whoever could publish a release could publish a bad one, so TriDrake never updates without a yes.
+
 ## Flow of one answer
 
 1. `Chat` turns the message into tokens that only extend the conversation, pictures included. `Eyes` encodes those that are about to be read. `PromptReader` compares the new text with what each processor already holds, estimates both times and picks one.

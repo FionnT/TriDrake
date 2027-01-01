@@ -14,6 +14,30 @@ function Copy-PackageTexts([string]$root, [string]$to) {
     Copy-Item "$root\third_party\licenses\*" "$to\licenses"
 }
 
+# The list of a package's files with their checksums, in the package itself. An update compares the new version with it and knows which files of the old one
+# have to go (src/run/update.h). Call this when everything else is there.
+function Write-PackageList([string]$folder) {
+    $top = (Get-Item -LiteralPath $folder).FullName.TrimEnd('\') + '\'
+    $lines = Get-ChildItem -LiteralPath $folder -Recurse -File | Where-Object { $_.Name -ne 'package-files.txt' } | ForEach-Object {
+        "$((Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.FullName.Substring($top.Length).Replace('\', '/'))"
+    } | Sort-Object { $_.Substring(66) }
+    [IO.File]::WriteAllText("$top\package-files.txt", (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+}
+
+# throws if the list of an unpacked package is missing or does not fit
+function Test-PackageList([string]$folder) {
+    if (-not (Test-Path -LiteralPath "$folder\package-files.txt")) { throw 'the package has no list of its files, so it cannot be updated' }
+    $listed = @{}
+    foreach ($line in [IO.File]::ReadAllLines("$folder\package-files.txt")) { if ($line) { $listed[$line.Substring(66)] = $line.Substring(0, 64) } }
+    $top = (Get-Item -LiteralPath $folder).FullName.TrimEnd('\') + '\'
+    $there = @(Get-ChildItem -LiteralPath $folder -Recurse -File | Where-Object { $_.Name -ne 'package-files.txt' })
+    foreach ($f in $there) {
+        $name = $f.FullName.Substring($top.Length).Replace('\', '/')
+        if ($listed[$name] -ne (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLower()) { throw "the list of the package's files does not fit: $name" }
+    }
+    if ($listed.Count -ne $there.Count) { throw 'the list of the package names files that are not there' }
+}
+
 # the relative links of a Markdown file in this folder that lead to nothing in it
 function Get-LostLinks([string]$folder, [string]$file) {
     $top = [IO.Path]::GetFullPath($folder).TrimEnd('\') + '\'

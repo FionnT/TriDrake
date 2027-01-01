@@ -65,7 +65,7 @@ target_include_directories(tridrake_schema SYSTEM PRIVATE "${COMMON}" "${TRIDRAK
     "${TRIDRAKE_LLAMA_SOURCE}/ggml/include" "${TRIDRAKE_LLAMA_SOURCE}/vendor")
 add_library(tridrake_serve STATIC
     src/serve/prompt.cpp src/serve/answer.cpp src/serve/openai.cpp src/serve/responses.cpp src/serve/pictures.cpp src/serve/anthropic.cpp src/serve/server.cpp src/serve/serve.cpp
-    src/serve/page.cpp src/serve/addresses.cpp src/run/settings.cpp)
+    src/serve/page.cpp src/serve/addresses.cpp src/run/settings.cpp src/run/update.cpp)
 # the files of the chat page become texts in the program
 set(PAGE_TEXTS "")
 foreach(f index.html page.css page.js markdown.js documents.js dragons.svg)
@@ -96,10 +96,10 @@ file(CONFIGURE OUTPUT made/serve/pdfjs_files.h
     CONTENT "@PDFJS_BYTES@static const struct { const char* path; std::string_view bytes; } PDFJS[] = {\n@PDFJS_TABLE@};\n" @ONLY)
 set_source_files_properties(src/serve/page.cpp PROPERTIES COMPILE_OPTIONS "-Wno-c23-extensions" OBJECT_DEPENDS "${PDFJS_FILES}")
 target_include_directories(tridrake_serve PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/made")
-target_link_libraries(tridrake_serve PUBLIC tridrake_core tridrake_http tridrake_schema iphlpapi)
+target_link_libraries(tridrake_serve PUBLIC tridrake_core tridrake_http tridrake_schema iphlpapi winhttp bcrypt)
 
 set(TRIDRAKE_VERSION "0.3.0" CACHE STRING "shown by --check, and in the name of the package")
-add_executable(tridrake apps/tridrake/main.cpp apps/tridrake/front.cpp apps/tridrake/check.cpp)
+add_executable(tridrake apps/tridrake/main.cpp apps/tridrake/front.cpp apps/tridrake/check.cpp apps/tridrake/offer.cpp)
 target_link_libraries(tridrake PRIVATE tridrake_serve)
 target_compile_definitions(tridrake PRIVATE TRIDRAKE_VERSION="${TRIDRAKE_VERSION}")
 
@@ -128,6 +128,6 @@ target_compile_options(ref-image PRIVATE -w)
 target_link_libraries(ref-image PRIVATE tridrake_core)
 
 enable_testing()
-add_executable(tridrake-tests tests/unit/main.cpp tests/unit/math_test.cpp tests/unit/formats_test.cpp tests/unit/weights_test.cpp tests/unit/cache_test.cpp tests/unit/sampler_test.cpp tests/unit/reader_test.cpp tests/unit/picks_test.cpp tests/unit/base_test.cpp tests/unit/leave_test.cpp tests/unit/programs_test.cpp tests/unit/startup_test.cpp tests/unit/eyes_test.cpp tests/unit/saved_test.cpp tests/unit/shelf_test.cpp tests/unit/pictures_test.cpp tests/unit/image_test.cpp tests/unit/serve_test.cpp tests/unit/server_test.cpp tests/unit/lend_test.cpp tests/unit/room_test.cpp tests/unit/copies_test.cpp tests/unit/compiled_test.cpp tests/unit/settings_test.cpp tests/unit/check_test.cpp)
+add_executable(tridrake-tests tests/unit/main.cpp tests/unit/math_test.cpp tests/unit/formats_test.cpp tests/unit/weights_test.cpp tests/unit/cache_test.cpp tests/unit/sampler_test.cpp tests/unit/reader_test.cpp tests/unit/picks_test.cpp tests/unit/base_test.cpp tests/unit/leave_test.cpp tests/unit/programs_test.cpp tests/unit/startup_test.cpp tests/unit/eyes_test.cpp tests/unit/saved_test.cpp tests/unit/shelf_test.cpp tests/unit/pictures_test.cpp tests/unit/image_test.cpp tests/unit/serve_test.cpp tests/unit/server_test.cpp tests/unit/lend_test.cpp tests/unit/room_test.cpp tests/unit/copies_test.cpp tests/unit/compiled_test.cpp tests/unit/settings_test.cpp tests/unit/check_test.cpp tests/unit/update_test.cpp)
 target_link_libraries(tridrake-tests PRIVATE tridrake_serve)
 add_test(NAME unit COMMAND tridrake-tests)

@@ -1,6 +1,7 @@
 // tridrake: talk to Qwen4-35B-A3B in a terminal
 #include "check.h"
 #include "front.h"
+#include "offer.h"
 #include "base/cores.h"
 #include "base/leave.h"
 #include "base/options.h"
@@ -72,6 +73,8 @@ Without a question it starts a conversation. In it:
   --quiet              no thinking, no times
   --model <file> --draft <file>   the model and the draft model, GGUF files; without the draft model it writes more slowly
   --mmproj <file>      the picture encoder, a file of its own
+  --update             looks for a newer version on GitHub and, after a yes, puts it in the place of this one. Models and settings stay
+  --no-update-check    does not look for a newer version at the start. Otherwise TriDrake asks GitHub, and then you, if you sit at the window
   --settings <file>    options from this file, not from tridrake.json next to tridrake.exe. An example:
                        { "model": "C:/models/model.gguf", "draft": "C:/models/draft.gguf", "port": 8484, "mode": "quiet", "temperature": 0.7 }
 
@@ -196,7 +199,7 @@ struct Options {
     int pieces = Eyes::USUAL_PIECES;
     int most = INT_MAX;
     bool cpu = false, npu = false, gpu = false, both = false, npu_cpu = false, drafts = true, quiet = false,
-         serve = false, check = false;
+         serve = false, check = false, update = false, update_check = true;
     int port = 8484;
     std::string address = ServeOptions().host, key;
     std::string notes; // for the user, before the work begins
@@ -355,6 +358,10 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             ;
         else if (k == "--check")
             o.check = true;
+        else if (k == "--update")
+            o.update = true;
+        else if (k == "--no-update-check")
+            o.update_check = false;
         else if (k == "--port")
             o.port = atoi(value().c_str());
         else if (k == "--host")
@@ -642,7 +649,12 @@ struct Colours {
 
 int wmain(int argc, wchar_t** argv) {
     Options o;
-    if (!parse(argc, argv, o) || !files_are_there(o.host)) return 1;
+    if (!parse(argc, argv, o)) return 1;
+    const bool first = !behind::here();
+    if (o.update && first) return update_now();
+    if (!files_are_there(o.host)) return 1;
+    // a single question and --check should not wait for somebody
+    if (int result; first && o.update_check && !o.check && o.question.empty() && offer_update(result)) return result;
     const Colours colours;
     if (!behind::here() && env_int("TRIDRAKE_FRONT", uses_npu(o.host))) { // for tests: 0 never, 1 always
         if (const int result = stay_in_front(uses_npu(o.host)); result >= 0) return result;
@@ -670,6 +682,7 @@ int wmain(int argc, wchar_t** argv) {
         if (!tok.open(o.host.model))
             fprintf(stderr, "%s is not a model file that TriDrake can read\n", o.host.model.c_str());
         else if (behind::wait_for_the_last_one(), host.open(o.host)) {
+            update_works();
             if (host.eyes) host.eyes->most = o.pieces;
             if (!o.quiet)
                 fprintf(stderr,

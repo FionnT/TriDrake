@@ -30,6 +30,19 @@ try {
     '{}' | Set-Content "$second\tridrake.json"
     Check 'and one with options of its own' (Test-Refused { Open-Package $second $dir } 'tridrake.json')
 
+    # ---- the list of files
+    $listed = (New-Item -ItemType Directory "$dir\listed\a folder").Parent.FullName
+    'one' | Set-Content "$listed\tridrake.exe"; 'two' | Set-Content "$listed\a folder\b c.txt"
+    Write-PackageList $listed
+    Check 'a package gets a list of its files' ((Get-Content "$listed\package-files.txt") -match '^[0-9a-f]{64}  a folder/b c\.txt$' -and @(Get-Content "$listed\package-files.txt").Count -eq 2)
+    Test-PackageList $listed
+    'three' | Set-Content "$listed\more.txt"
+    Check 'a file that is not on it is noticed' (Test-Refused { Test-PackageList $listed } 'more.txt')
+    Remove-Item "$listed\more.txt"; 'other' | Set-Content "$listed\tridrake.exe"
+    Check 'so is a changed one' (Test-Refused { Test-PackageList $listed } 'tridrake.exe')
+    Remove-Item "$listed\tridrake.exe"
+    Check 'and a missing one' (Test-Refused { Test-PackageList $listed } 'not there')
+
     # ---- links
     '[a](docs/A.md#b) [b](docs) [c](lost.md) [d](https://example.com/x.md) [e](#e) [f](../outside.md) [g](docs/lost%20too.md#g)', '```', '[h](example.md)', '```' | Set-Content "$made\README.md"
     'text' | Set-Content "$made\docs\A.md"

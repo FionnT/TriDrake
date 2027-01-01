@@ -19,7 +19,7 @@ Ctrl+C ends it. That takes up to a minute too, because NPU and GPU have to give 
 
 ## The chat page
 
-Part of `tridrake.exe`; nothing has to be installed. Nothing is loaded from the internet and nothing sent there, unless you turn on [web search](#web-search).
+Part of `tridrake.exe`; nothing has to be installed. Nothing is loaded from the internet and nothing sent there, unless you turn on [web search](#web-search) or start the server in a window: then TriDrake first asks GitHub [whether there is a newer version](../README.md#updates).
 
 - **Attach** pictures, PDF, Word (.docx) and text files with the paper clip, by dropping them on the page, or by pasting. Your browser takes the text out of PDF and Word files, and they are not sent anywhere else. The model gets the text only, not the pictures in it: of Word files with headings, lists, tables and footnotes, of PDF files page by page. Tables and columns in PDF files can come out mixed up. Scanned pages have no text, and the page says so: attach pictures of those that matter. PDF files need Edge or Chrome 125, Firefox ESR, Safari 18 or a later version.
 - **While a long text is read,** the page shows how far it is. Under each answer it says how fast TriDrake has read what was new and written the answer, thinking included.
@@ -145,7 +145,7 @@ All of them can look at pictures in the project; OpenCode only with `attachment`
 
 ### Web search in coding tools
 
-The server itself never goes to the internet. So a tool can search the web only if it does that itself, and not if it leaves the search to Anthropic's or OpenAI's servers.
+Once it runs, the server itself never goes to the internet. So a tool can search the web only if it does that itself, and not if it leaves the search to Anthropic's or OpenAI's servers.
 
 | | Web search with TriDrake |
 |---|---|

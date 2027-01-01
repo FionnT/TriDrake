@@ -1,4 +1,4 @@
-# Tests. -Unit: about a minute, no model, and with stand-ins the memory guard, the installer and the checks for a package. -Model: about 2 minutes on the CPU,
+# Tests. -Unit: about a minute, no model, and with stand-ins the memory guard, the installer, the checks for a package and updates; needs Python. -Model: about 2 minutes on the CPU,
 # needs 27 GB of free RAM. -Npu: about 3 minutes more.
 # -Gpu, -Both, -Split: the same as -Npu with the GPU as reader, NPU and GPU together, or NPU and CPU, which is for computers with 32 GB.
 # -Write: about 30 minutes. The GPU writes: against the CPU from the same state, in passes of every width, back to the CPU, and a failure in the middle. Then the same with the
@@ -46,6 +46,9 @@ if ($Package) {
         if ($LASTEXITCODE) { $said }
         Test-Exit "$exe --help"
         'it starts: --help is fine'
+        Test-PackageList $folder
+        & $python -I "$TriDrakeRoot\tests\update\check.py" $exe $folder
+        Test-Exit 'updates of the package'
         if ($all) {
             $said = @(& "$PSScriptRoot\guard.ps1" @run -Name "package --check $(Get-Date -Format s)" -Exe $exe -ArgList '--check' -MaxSec 600)
             $said
@@ -90,9 +93,9 @@ if ($Unit) {
             if ($LASTEXITCODE -ne 1 -or "$said" -notmatch 'llama\.dll, or a file that it needs, is missing') { throw "without llama.dll TriDrake must say what is missing, but it said (exit $LASTEXITCODE): $said" }
         } finally { Remove-Item -Recurse $few }
     } finally { $env:PATH = $old }
-    # these three have nothing to do with each other, so they run at the same time
+    # these four have nothing to do with each other, so they run at the same time
     $shell = (Get-Process -Id $PID).Path; $temp = [IO.Path]::GetTempPath()
-    $checks = foreach ($c in @{ Folder = 'guard'; What = 'the memory guard' }, @{ Folder = 'installer'; What = 'the installer' }, @{ Folder = 'package'; What = 'the checks for a package' }) {
+    $checks = foreach ($c in @{ Folder = 'guard'; What = 'the memory guard' }, @{ Folder = 'installer'; What = 'the installer' }, @{ Folder = 'package'; What = 'the checks for a package' }, @{ Folder = 'update'; What = 'updates' }) {
         $c.Log = Join-Path $temp "tridrake-$($c.Folder)-$PID.txt"
         $c.Run = Start-Process $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$TriDrakeRoot\tests\$($c.Folder)\check.ps1`"" -NoNewWindow -PassThru -RedirectStandardOutput $c.Log -RedirectStandardError "$($c.Log).err"
         $null = $c.Run.Handle # without this Windows PowerShell does not learn the exit code
