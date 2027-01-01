@@ -96,3 +96,7 @@ $j = Read-Settings
 foreach ($f in $files) { $j[$f.Key] = $f.Path.Replace('\', '/') }
 [IO.File]::WriteAllText($settings, ($j | ConvertTo-Json))
 "Done. $settings names the files. Start .\tridrake.exe, or '.\tridrake.exe --serve' for the chat page in the browser."
+
+# an offer, which needs an answer of its own: -Yes is meant for the download
+$more = Join-Path $here 'graphics-memory.ps1'
+if (-not $Yes -and (Test-Path -LiteralPath $more)) { ''; try { & $more } catch { Write-Host $_ } }

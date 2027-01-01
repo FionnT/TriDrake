@@ -29,6 +29,8 @@ struct HostOptions {
     bool gpu_writes = false;
     bool hybrid = false; // TRIDRAKE_HYBRID=1 with both readers and GPU writing. Experimental 14/26 split.
     int npu_layers = 0;  // with ON_BOTH: how many the NPU reads; 0 = TriDrake decides
+    bool free_choice =
+        false; // nobody has asked for a mode: on a small computer TriDrake may take another one than `read` and `gpu_writes` say
     // With ON_BOTH and gpu_writes the cache begins with so many tokens and grows when it is full, up to `context`. So the NPU has more layers as long as
     // a conversation is short.
     int first_rows = 32768;

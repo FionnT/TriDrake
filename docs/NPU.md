@@ -220,6 +220,17 @@ Measured on an X2E-94-100 with 48 GB and Tiiny's version, plugged in, with the m
 - **It is not quiet:** the chip takes 35 to 43 W while it reads long texts, against 8 to 11 W when the NPU reads alone.
 - **The same bits every time,** in twelve reads of the same text.
 
+**With a raised limit** ([GPU.md](GPU.md#memory-shared-with-the-npu)) 25.3 of 31.6 GiB are open to NPU and GPU, and the whole model fits on the NPU. Measured on the laptop with 48 GB with that limit imitated, 9,613 tokens once in each mode, with the draft model:
+
+| Reads | Writes | Reading | RAM, context 16K | 128K |
+|---|---|---:|---:|---:|
+| NPU and CPU, usual limit | CPU | 794 tokens/s | 21.4 GiB | 22.6 |
+| **NPU** | CPU | 1,034 | 22.2 | 23.5 |
+| NPU and GPU | CPU | 1,131 | 22.8 | |
+| NPU and GPU | GPU | 628 | 21.7 | 23.6 |
+
+If the GPU writes it needs all layers itself, and only 8 or 9 are left for the NPU. So on such a computer TriDrake lets the NPU read alone, as long as 2.3 GiB of RAM stay free beside it; otherwise NPU and CPU read as before (`choice_for_small` in `src/accel/room.h`). Nobody has tried this on a real computer with 32 GB yet.
+
 ## What it costs to give the NPU memory [M]
 
 Measured on 24 December by replacing the driver calls of GenieX's library inside our process with measured ones.

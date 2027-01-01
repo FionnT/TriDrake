@@ -426,6 +426,8 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
     const bool gpu_reads = o.host.read == HostOptions::ON_GPU || o.host.read == HostOptions::ON_BOTH;
     if (gpu_reads && !write && !write_cpu && env("TRIDRAKE_WRITE", "").empty()) {
         o.host.gpu_writes = quiet_suits(o.host.context, std::popcount(cores().fast));
+        // six fast cores write too slowly, so there the GPU writes even if the NPU reads little
+        o.host.free_choice = !o.both && !o.gpu && std::popcount(cores().fast) >= 10;
         if (!o.host.gpu_writes)
             o.notes +=
                 "note: for a context of more than 262,144 tokens TriDrake takes the long-context mode: the CPU "

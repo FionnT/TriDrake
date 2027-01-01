@@ -2,11 +2,13 @@
 #include "base/options.h"
 #include "base/windows.h"
 #include <algorithm>
+#include <cstdio>
 #include <dxgi.h>
 #include <mutex>
 #include <numeric>
 #include <pdh.h>
 #include <pdhmsg.h>
+#include <string>
 #include <vector>
 
 namespace tridrake {
@@ -16,11 +18,28 @@ constexpr double GIB = 1073741824.;
 std::atomic<double> graphics_room_taken{0};
 std::atomic<bool> graphics_room_silent{false};
 
-static double ram_gib() {
+Ram ram() {
+    static const std::string test = env("TRIDRAKE_TEST_RAM", "");
+    Ram r = {};
+    if (sscanf(test.c_str(), "%lf/%lf", &r.total, &r.free) == 2) return r;
     MEMORYSTATUSEX m = {};
     m.dwLength = sizeof m;
     GlobalMemoryStatusEx(&m);
-    return m.ullTotalPhys / GIB;
+    return {m.ullTotalPhys / GIB, m.ullAvailPhys / GIB};
+}
+
+double ram_for_npu_alone(double gb) {
+    return gb * 1e9 / GIB + 3.8;
+}
+
+SmallChoice choice_for_small(const Ram& ram, int layers, double takes) {
+    constexpr double SMALL =
+        40; // GiB in the computer. With more the GPU writes, even if that makes reading slower: it is quieter
+    constexpr int FEW = 13; // measured with 32 GB and 80%: 9 layers read 628 tokens/s, the NPU alone 1,034
+    constexpr double SPARE =
+        2.3; // below 1.5 the NPU stops reading (Reader::min_free); the rest is for programs that are opened later
+    if (ram.total >= SMALL || layers >= FEW) return SmallChoice::AS_ASKED;
+    return ram.free >= takes + SPARE ? SmallChoice::NPU_ALONE : SmallChoice::NPU_AND_CPU;
 }
 
 // the limit as the GPU's driver reports it; the same number is in Task Manager. If it does not, Windows' own rule (room.h)
@@ -37,8 +56,8 @@ static double limit_gib() {
         }
         factory->Release();
     }
-    const double ram = ram_gib();
-    return most > 0 ? most : std::clamp(ram - 16, ram / 2, ram * 0.8);
+    const double all = ram().total;
+    return most > 0 ? most : std::clamp(all - 16, all / 2, all * 0.8);
 }
 
 // GiB, or -1 if Windows does not say. The question stays open, because asking for the first time takes 100 ms.
@@ -91,7 +110,7 @@ bool graphics_room_is_unknown() {
 }
 
 double room_for_model(double limit, bool together) {
-    if (limit <= 0) limit = ram_gib() / 2; // Windows allows at least half of the memory
+    if (limit <= 0) limit = ram().total / 2; // Windows allows at least half of the memory
     return std::max(0., limit * GIB / 1e9 - (together ? 5.05 : 2.05));
 }
 

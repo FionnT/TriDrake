@@ -88,7 +88,10 @@ int npu_grow(NpuBench b, const std::string& nm) {
         const std::vector<uint8_t> rows = rows_of(e, n);
         const Room room = graphics_room();
         const double cache = 20. * KvCache::ROW_BYTES * before / 1073741824.;
-        graphics_room_taken = room.limit - room.used - 1.3 * cache - r->reserve() + (all ? had - 3 : back - 0.5) * 0.5;
+        // what the last layers give back, by their real size: with many layers a guess for each would be off by more than one of them
+        double short_of = 0;
+        for (int l = all ? 3 : had - back; l < had; ++l) short_of += b.M.shared_gb(l, l + 1) / 1.073741824;
+        graphics_room_taken = room.limit - room.used - 1.3 * cache - r->reserve() + short_of - 0.25;
         const double t0 = now_ms();
         const bool grew = r->make_room(more);
         const double ms = now_ms() - t0;
@@ -204,7 +207,7 @@ int npu_room_fails(NpuBench b, const std::string& nm) {
     const auto t = load<int>(b.ref + "/" + nm + ".ids");
     Writer* const w = e.writer;
     int bad = 0;
-    graphics_room_taken = -8; // the NPU keeps its layers
+    graphics_room_taken = -8;         // the NPU keeps its layers
     for (const int at : {0, 5, -1}) { // the sparse layer without memory; -1: the NPU
         const int rows = r->rows(), n = rows - rows / 8, layers = r->npu_layers();
         std::vector<int> text[2], more[2];
@@ -256,8 +259,8 @@ int npu_room_fails(NpuBench b, const std::string& nm) {
                at < 0 ? "because the NPU does not take it"
                : at   ? "in the middle"
                       : "from the start",
-               as_planned ? "the CPU goes on, nothing is read again" : "NOT AS PLANNED", same ? "the same" : "DIFFERENT",
-               as_planned && same ? "as expected" : "WRONG");
+               as_planned ? "the CPU goes on, nothing is read again" : "NOT AS PLANNED",
+               same ? "the same" : "DIFFERENT", as_planned && same ? "as expected" : "WRONG");
     }
     graphics_room_taken = 0;
     return bad;
@@ -352,7 +355,9 @@ int npu_spread(NpuBench b, const std::string& nm) {
             e.reset();
             d.reset();
             d.choose(32768);
-            e.writer = k ? nullptr : w; // after the failure the GPU must refuse by itself. Without a writer nobody asks for the layers
+            e.writer =
+                k ? nullptr
+                  : w; // after the failure the GPU must refuse by itself. Without a writer nobody asks for the layers
             PromptReader P{e, &d, r};
             P.progress = [&](int n) {
                 Part::fetch_fails = !k && n == (int) brief.size();
@@ -371,8 +376,8 @@ int npu_spread(NpuBench b, const std::string& nm) {
             r->stage = Reader::READY; // only here: the next attempt puts everything right
             as_planned &= r->gather();
         }
-        printf("  the GPU does not get its layers back, the NPU keeps %d: the CPU goes on with what was read, text %s", had[0],
-               written[0] == written[1] ? "the same" : "DIFFERENT");
+        printf("  the GPU does not get its layers back, the NPU keeps %d: the CPU goes on with what was read, text %s",
+               had[0], written[0] == written[1] ? "the same" : "DIFFERENT");
         verdict(as_planned && had[0] == had[1] && scores[0] == scores[1] && written[0] == written[1]);
     }
     // The NPU refuses in the middle of the change: the reader has failed, but the engine must have all its experts.
