@@ -563,8 +563,7 @@ const char* LayerGraph::advance(Piece& p) {
     ggml_tensor *ids = nullptr, *share = nullptr;
     p.rows = 0;
     if (l == N_LAYER) {
-        out_logits = add(head(x));
-        ggml_set_output(out_logits);
+        add(ggml_cpy(c, x, p.tensor(c, Piece::STREAMS, n))); // the engine makes scores of them
     } else if (mixer(x, p.b, l, l == N_LAYER - 1)) {
         p.rows = n;
         p.all = nullptr; // the graph may have been cut, see NpuGraph::cut()

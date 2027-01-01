@@ -78,11 +78,6 @@ const char* SplitPart::both(int count, const Results& r, int wanted) {
             build_ms += graph->build_ms + graph->pick_ms;
             layers.release();
             if (error) return;
-            if (layer == N_LAYER) {
-                const size_t had = r.logits->size();
-                r.logits->resize(had + size_t(p.b.logits) * N_VOCAB);
-                graph->logits(r.logits->data() + had);
-            }
             for (int f = 0; p.b.features && f < Reader::FEATURES; ++f) {
                 if (Reader::feature_layer(f) != layer) continue;
                 const int behind = k % count == count - 1 ? 0 : pieces[1].b.n, rows = std::min(wanted - behind, p.b.n);
@@ -108,6 +103,13 @@ const char* SplitPart::both(int count, const Results& r, int wanted) {
         if (error) break;
     }
     npu.join();
+    for (int k = 0; k < count && !error; ++k) {
+        const LayerGraph::Piece& p = pieces[k];
+        if (!p.b.logits) continue;
+        const size_t had = r.logits->size();
+        r.logits->resize(had + size_t(p.b.logits) * N_VOCAB);
+        if (!graph->trial) engine->score(p.streams(), p.b.logits, r.logits->data() + had);
+    }
     spent_ms += now_ms() - begun;
     if (getenv("TRIDRAKE_TRACE"))
         fprintf(

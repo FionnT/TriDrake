@@ -214,7 +214,7 @@ const char* DeviceWeights::load(const Model& M, const Device& device, int from, 
         });
         if (const char* s = load(M, device, names, l, size_t(rest - names.begin()))) return s;
     }
-    if (head)
+    if (head && routed)
         return load(M, device,
                     {"output_hc_norm.weight", "output_hc_down.weight", "output_hc_up.weight", "output.weight"});
     return nullptr;

@@ -123,6 +123,7 @@ void Engine::forward(const int* t, int rows, int logits_for, bool speculative_pa
     where.extend(M.pictures, tokens, n, R);
     for (int r = 0; r < R; ++r) hash(r);
     ++passes;
+    ++heads;
     io_t[0] = ticks();
     io_want.fetch_add(1, std::memory_order_seq_cst);
     ring_bell();
@@ -282,8 +283,40 @@ void Engine::pass(Me& me) {
         experts(me, l, after, l != 0);
     }
     if (!n_logits) return;
-    const int r0 = R - n_logits;
     if (me.t == 0) ring_bell(); // the n-gram reader wakes now, so it is ready when the next token is known
+    head(me);
+}
+
+void Engine::score(const float* x, int rows, float* out) {
+    const int had = R, wanted = n_logits;
+    for (int at = 0; at < rows; at += R) {
+        team.idle();
+        R = n_logits = std::min(MAX_ROWS, rows - at);
+        ++heads;
+        const float* const from = x + size_t(at) * N_STREAM * N_EMBD;
+        side_job([&](Me& me) {
+            team.stage(
+                me, T_EMBED, R * N_STREAM,
+                [&](int u) {
+                    const int r = u / N_STREAM, c = u % N_STREAM;
+                    float* const h = streams + size_t(u) * N_EMBD;
+                    std::copy_n(from + size_t(u) * N_EMBD, N_EMBD, h);
+                    scale[r][c] = rms_scale(h, N_EMBD, NORM_EPS);
+                    for (int b = 0; b < 64; ++b) quant_block(r, c, b, M.headnorm);
+                    seal(r, c);
+                },
+                [] {});
+            head(me);
+        });
+        std::copy_n(logits.p, size_t(R) * N_VOCAB, out + size_t(at) * N_VOCAB);
+    }
+    team.idle();
+    R = had;
+    n_logits = wanted;
+}
+
+void Engine::head(Me& me) {
+    const int r0 = R - n_logits;
     const bool q8k = M.output.q8k;
     mixin(me, M.headdown, M.headup, M.headnorm, q8k ? Q8K : Q80, r0, -1);
     const uint8_t* x[MAX_ROWS];
@@ -292,8 +325,8 @@ void Engine::pass(Me& me) {
     team.stage(
         me, T_HEAD, N_VOCAB / 16,
         [&](int u) {
-            if (me.stamp != passes) {
-                me.stamp = passes;
+            if (me.stamp != heads) {
+                me.stamp = heads;
                 for (int r = 0; r < n_logits; ++r) me.best[r] = -INFINITY;
             }
             mul(M.output, M.output.p + size_t(u) * 16 * M.output.rb, 16, x, n_logits, logits + u * 16, N_VOCAB);
@@ -312,7 +345,7 @@ void Engine::pass(Me& me) {
                 next[r] = 0;
                 for (int t = 0; t < team.T; ++t) {
                     const Me& o = team.me[t];
-                    if (o.stamp == passes && (o.best[r] > nextv[r] || (o.best[r] == nextv[r] && o.arg[r] < next[r]))) {
+                    if (o.stamp == heads && (o.best[r] > nextv[r] || (o.best[r] == nextv[r] && o.arg[r] < next[r]))) {
                         nextv[r] = o.best[r];
                         next[r] = o.arg[r];
                     }

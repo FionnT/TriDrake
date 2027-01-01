@@ -56,8 +56,11 @@ public:
 
         float* routed() { return at(ROUTED); }
 
+        // after the last step the streams of the tokens whose scores are wanted, [logits][N_STREAM][N_EMBD]
+        const float* streams() const { return at(STREAMS); }
+
         Batch b;       // from, to, streams, out and taps mean nothing here
-        int layer = 0; // the next one. N_LAYER: only the output head is left
+        int layer = 0; // the next one. N_LAYER: only the last layer's experts are to be added
         int rows = 0;  // so many tokens need experts of the last layer. 0 after the last one if nobody wants logits
         std::vector<int> ids; // [rows][N_ACTIVE], and their weights
         std::vector<float> share;

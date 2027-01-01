@@ -198,10 +198,11 @@ Tested on 24 December with the unchanged program: v0.14.0 is built from llama.cp
 
 ## The experts on the CPU, for computers with 32 GB [M]
 
-Windows lets NPU and GPU use 15.8 GiB of 32, too little for the whole model. But 92% of it are the routed experts, and a CPU can compute those if many tokens share a batch. So with `--npu-cpu` they lie in ordinary memory and the CPU computes them, and the NPU does everything else in all 40 layers. It needs 1.5 GiB of weights for that. TriDrake chooses this by itself if the model does not fit. The CPU writes then, as with `--npu`. The idea comes from [ToRc](https://github.com/Rendeverance/ToRc).
+Windows lets NPU and GPU use 15.8 GiB of 32, too little for the whole model. But 92% of it are the routed experts, and a CPU can compute those if many tokens share a batch. So with `--npu-cpu` they lie in ordinary memory and the CPU computes them, and the NPU does everything else in all 40 layers. Only the scores at the end of a text come from the CPU again, so the output matrix is there once. The NPU needs 1.2 GiB of weights for that. TriDrake chooses this by itself if the model does not fit. The CPU writes then, as with `--npu`. The idea comes from [ToRc](https://github.com/Rendeverance/ToRc).
 
 - **Two pieces by turns.** A batch of up to 1,024 tokens goes through the layers in two halves: while the CPU computes the experts of one, the NPU is at work on the other. The second always follows the first, whose keys, values and state it needs (`src/npu/split_part.h`).
 - **512 tokens at once** cost the CPU a third less per token than a pass of 32, because more tokens share an expert's weights in the cache (`src/cpu/expert_batch.h`).
+- **RAM:** with the draft model and Tiiny's version TriDrake takes 21.2 GiB in this mode with a context of 16,384 tokens, 22.6 GiB with 131,072. 16.9 GiB of it are the experts.
 - **Memory between the layers:** streams, inputs and sums of the experts lie where both see them, so nothing is copied from one to the other.
 
 Measured on an X2E-94-100 with 48 GB and Tiiny's version, plugged in, with the memory limit of a computer with 32 GB (`TRIDRAKE_TEST_LIMIT=15.8`):

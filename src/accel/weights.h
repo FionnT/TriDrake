@@ -39,7 +39,8 @@ public:
     bool pairs(const ggml_tensor* t) const { return in_pairs.count(t); } // how its tiles lie, see math/tiles.h
 
     size_t bytes = 0;
-    bool routed = true; // false: load() leaves out the routed experts, 92% of the model. Set it before
+    // false: load() leaves out what the CPU computes for the NPU, the routed experts, 92% of the model, and the output head. Set it before
+    bool routed = true;
 
 private:
     struct Part {

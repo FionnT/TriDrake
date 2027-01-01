@@ -116,6 +116,9 @@ struct Engine {
 
     // ---- work for the drafter: the engine's threads run this instead of a pass; returns when it is done
     void side_job(const std::function<void(Me&)>& job);
+    // The scores of what follows, from the streams behind the last layer that another processor has computed: x [rows][N_STREAM][N_EMBD], out
+    // [rows][N_VOCAB]. The last pass's streams and scores are gone afterwards.
+    void score(const float* x, int rows, float* out);
     bool capture = false;     // keep the features below in the next passes
     Buffer<uint8_t> features; // mixed attention input of layers 20, 24, 28, 32 and 36 per row, Q8_K
 
@@ -165,6 +168,8 @@ private:
     bool speculative = false;
     const std::function<void(Me&)>* other = nullptr; // the side job, while one runs
     uint32_t passes = 0;
+    uint32_t heads = 0; // how often scores were computed
+    void head(Me& me);  // the scores of the last n_logits rows from their streams
     Rope rope[MAX_ROWS];
 
     // the streams in Q8_0 form for the next layer, and the unrounded step of every block

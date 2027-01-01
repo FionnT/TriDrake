@@ -102,7 +102,8 @@ struct Model {
     ggml_type tiles_of(const ggml_tensor* t, bool expert) const;
     bool rows_will_do() const; // the CPU can compute with the experts as they are in the file
     void tile_here();          // without NPU and GPU: build the same tiles in ordinary memory from the file
-    // what the NPU and GPU need for the weights of these layers, the experts as tiles; with the last layer for the output head too
+    // what the NPU and GPU need for the weights of these layers, the experts as tiles; with the last layer for the output head too.
+    // experts = false: without what the CPU computes for the NPU, the experts and the output head
     double shared_gb(int from = 0, int to = N_LAYER, bool experts = true) const;
     std::string rounded() const;    // formats of experts that no tile holds exactly, for a message; usually none
     void warm();                    // bring every weight a token can touch into RAM, except the n-gram table

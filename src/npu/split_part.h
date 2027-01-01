@@ -1,6 +1,6 @@
-// The NPU and the CPU read together (docs/NPU.md): the CPU computes the routed experts, the NPU everything else in all layers. Then the NPU needs only
-// 1.6 GB of weights, and the experts, 92% of the model, lie once in ordinary memory. That is for computers with 32 GB: there NPU and GPU can use
-// 15.8 GiB, too little for the whole model. The idea comes from ToRc (github.com/Rendeverance/ToRc).
+// The NPU and the CPU read together (docs/NPU.md): the CPU computes the routed experts and at the end of a text the scores, the NPU everything else in
+// all layers. Then the NPU needs only 1.3 GB of weights, and the experts, 92% of the model, lie once in ordinary memory. That is for computers with
+// 32 GB: there NPU and GPU can use 15.8 GiB, too little for the whole model. The idea comes from ToRc (github.com/Rendeverance/ToRc).
 //
 // Nobody waits for long, because a batch goes through the layers in two pieces: while the CPU computes the experts of one, the NPU is at work on the
 // other one. The second piece always follows the first, whose keys, values and state it needs.
@@ -21,7 +21,10 @@ public:
 
     int most() const override { return 2 * piece(); }
 
-    void compute_on(Engine& e) override { experts = std::make_unique<ExpertBatch>(e, piece()); }
+    void compute_on(Engine& e) override {
+        engine = &e;
+        experts = std::make_unique<ExpertBatch>(e, piece());
+    }
 
 private:
     static int piece(); // TRIDRAKE_PIECE
@@ -36,6 +39,7 @@ private:
     const char* both(int count, const Results& results, int wanted);
 
     LayerGraph::Piece pieces[2];
+    Engine* engine = nullptr;
     std::unique_ptr<ExpertBatch> experts;
 };
 

@@ -90,6 +90,7 @@ static std::vector<std::string> all_parts(const std::string& path) {
     return v;
 }
 
+// The originals are read and not touched where the file is mapped: they would stay in RAM, 0.7 GB, although nobody needs them any more.
 void Model::convert() {
     struct Work {
         const ggml_tensor* from;
@@ -115,17 +116,25 @@ void Model::convert() {
         m.shape = x;
     }
     std::atomic<size_t> next{0};
+    std::atomic<bool> good{true};
     std::vector<std::thread> th;
     for (int k = 0; k < 12 && !work.empty(); ++k)
         th.emplace_back([&] {
+            std::vector<uint8_t> file;
             for (size_t i; (i = next++) < work.size();) {
                 const Work& w = work[i];
                 const int n = (int) w.from->ne[0];
-                convert_rows(w.from->type, w.in + w.row * w.from->nb[1], w.to->type, w.out + w.row * w.to->nb[1],
-                             std::min(PIECE, ggml_nrows(w.from) - w.row), n);
+                const int64_t rows = std::min(PIECE, ggml_nrows(w.from) - w.row);
+                file.resize(size_t(rows) * w.from->nb[1]);
+                if (!read(w.in + w.row * w.from->nb[1], file.size(), file.data())) good = false;
+                convert_rows(w.from->type, file.data(), w.to->type, w.out + w.row * w.to->nb[1], rows, n);
             }
         });
     for (auto& t : th) t.join();
+    if (!good) {
+        fputs("the model file cannot be read\n", stderr);
+        leave(2);
+    }
 }
 
 std::string cut_off(const gguf_context* g, uint64_t size) {
@@ -462,7 +471,7 @@ double Model::shared_gb(int from, int to, bool experts) const {
         const ggml_tensor* t = tensor(name).first;
         const bool expert = name.find("_exps.") != std::string::npos,
                    tiles = expert || t->type == GGML_TYPE_Q4_0 || t->type == GGML_TYPE_Q4_1;
-        if (expert && !experts) continue;
+        if (!experts && (expert || !name.compare(0, 6, "output"))) continue;
         bytes += tiles ? double(ggml_nelements(t)) / 1024 * tile_bytes(tiles_of(t, expert)) : double(ggml_nbytes(t));
     }
     return bytes / 1e9;
