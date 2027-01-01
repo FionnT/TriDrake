@@ -1,4 +1,4 @@
-"""Updates of the real tridrake.exe from made-up releases on a server of this script, in folders of its own. No model, no internet. About half a minute.
+"""Updates of the real tridrake.exe from made-up releases on a server of this script, in folders of its own. No model, no internet. Less than a minute.
 usage: check.py <tridrake.exe> <folder with its DLLs>[;<another>]      scripts/test.ps1 -Unit runs it"""
 import hashlib, http.server, os, re, shutil, subprocess, sys, tempfile, threading, time, zipfile
 sys.stdout.reconfigure(encoding='utf-8', errors='replace')
@@ -40,7 +40,7 @@ def publish(version, files, sum=None, **more):
     shutil.rmtree(os.path.join(TOP, 'made'), ignore_errors=True); package(folder, files)
     if more.pop('lost', None): os.remove(os.path.join(folder, 'docs', 'NEW.md'))
     path = os.path.join(TOP, 'made.zip')
-    with zipfile.ZipFile(path, 'w', zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(path, 'w') as z:
         for at, _, names in os.walk(folder):
             for n in names: p = os.path.join(at, n); z.write(p, os.path.relpath(p, os.path.dirname(folder)))
     data = open(path, 'rb').read(); release.clear()
@@ -51,7 +51,7 @@ exe = open(EXE, 'rb').read()
 dlls = {}
 for folder in DLLS.split(';'):
     for n in os.listdir(folder):
-        if n.lower() in ('llama.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll'): dlls.setdefault(n, open(os.path.join(folder, n), 'rb').read())
+        if n.lower().endswith('.dll'): dlls.setdefault(n, open(os.path.join(folder, n), 'rb').read())  # all: they need each other
 OLD = {'tridrake.exe': exe, **dlls, 'old.dll': b'old', 'docs/OLD.md': b'old', 'README.md': b'old'}
 NEW = {'tridrake.exe': exe + b'\0' * 16, **dlls, 'new.dll': b'new', 'docs/NEW.md': b'new', 'README.md': b'new'}  # the same program, but another file
 MINE = {'models/model.gguf': b'not a model', 'tridrake.json': b'{"model": "models/model.gguf", "gpu": true}', 'docs/mine.txt': b'mine'}
