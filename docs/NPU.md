@@ -291,6 +291,8 @@ V), writing 35.7 t/s with drafts, hand-over 8 ms; lab `nll` at 8192 tokens +1.01
 Q4_0 cache (its perplexity 4.193 against 4.244 in Q8_0: the Q4_0 cache costs about 1 %). At short contexts the
 Q4_0 read is slower (369 t/s against 759 t/s at 4,608 tokens).
 
-At 1M tokens (the context cap is now 1,048,576) this 32 GB machine does not fit it: opening the reader leaves
-0.2 GiB free with 7.7 GiB of graphics memory in use, and the read stops with "memory is running low". 393,216
-tokens is the largest that ran here.
+What fits on this 32 GB machine, measured with `--check --npu-cpu --gpu-attn-q4`: 507,904 tokens (496K) pass,
+with 2.1 GiB free after opening the reader and 4.5 GiB of graphics memory in use; 524,288 (512K) fail, 1.9 GiB
+free, "memory is running low" during the read. At 1M the reader leaves 0.2 GiB free and 7.7 GiB in use. The
+ceiling is the machine's RAM: the model takes 20.1 GB, the Q4_0 cache 6.4 KB a token, and TriDrake wants 1.5
+GiB free while it reads.
