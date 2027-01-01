@@ -1,4 +1,4 @@
-**TriDrake now runs on laptops with 32 GB of memory.** This is new, and it has run on only one such laptop so far. TriDrake is still experimental, and how it does on other laptops is what we want to find out. Once the models are there (step 2 below), please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
+**TriDrake can now update itself.** And since v0.3.0 it runs on laptops with 32 GB of memory, which only one person has tried so far. TriDrake is still experimental, and how it does on other laptops is what we want to find out. Once the models are there (step 2 below), please start `.\tridrake.exe --check` and post its report as an issue: [Report from another laptop](https://github.com/kylezhu88/TriDrake/issues/new?template=laptop-report.yml). It contains no personal data.
 
 **Download** `tridrake-<version>-windows-arm64.zip` below, not "Source code", which contains no program.
 
@@ -16,6 +16,8 @@ Windows may warn about the program, because it has no paid signature. The checks
 
 **Tested on** two laptops with a Snapdragon X2 Elite Extreme X2E-94-100 and 48 GB (the second one ran v0.1.0-beta.1), and a development version on one with an X2 Elite X2E-88-100 and 32 GB.
 
+**New since v0.3.0: updates.** When you start it in a window, TriDrake looks for a newer version on GitHub and asks whether you want it. `.\tridrake.exe --update` does the same at any time. An update downloads about 8 MB and replaces only TriDrake's own files; your models and `tridrake.json` stay as they are. Nothing about you or your computer is sent, but GitHub sees your internet address. `"no-update-check": true` in `tridrake.json` turns the question off. Everything else is as in v0.3.0.
+
 **New since v0.2.1**
 
 - **Laptops with 32 GB:** NPU and CPU read together, and the CPU writes. TriDrake chooses this by itself when the model is too large for the NPU and GPU. On the 32 GB laptop it read 779 tokens/s and wrote 62. Close other programs first: Task Manager should show about 23 GB of available memory, or 24 GB for a context of 131,072 tokens. With less, the CPU reads alone, slowly, or TriDrake does not start; a smaller context helps a little, for example `--ctx 32768`. `docs/NPU.md` says how it works.
@@ -26,7 +28,7 @@ Windows may warn about the program, because it has no paid signature. The checks
 
 Thank you, [FionnT](https://github.com/FionnT), for the work on 32 GB, for the tests, and for finding two of these problems. The idea of letting the CPU compute the experts comes from [ToRc](https://github.com/Rendeverance/ToRc).
 
-**Updating:** the models are the same, so you do not have to download them again. Copy `tridrake.json` from the old folder into the new one, and leave the models where they are.
+**Updating from v0.3.0 or older** has to be done by hand this one time, because these versions cannot do it yet. The models are the same, so you do not have to download them again: copy `tridrake.json` from the old folder into the new one, and leave the models where they are.
 
 **On the chat page** you can attach PDF and Word (.docx) files. Your browser takes the text out of them, and they are not sent anywhere else. Chinese, Japanese and Korean files work too. The model gets the text only: scanned pages have none, and tables or columns in PDF files can come out mixed up.
 

@@ -107,7 +107,7 @@ In the first minute the CPU works alone, which is slow for long texts; then NPU 
 
 ### Updates
 
-*Comes with the next release; version 0.3.0 cannot do this yet.*
+*From version 0.3.1 on. Older versions have to be replaced by hand once.*
 
 When it starts in a window, TriDrake asks GitHub whether there is a newer version, and then asks you whether you want it. `.\tridrake.exe --update` does the same at any time.
 
