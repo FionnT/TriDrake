@@ -61,7 +61,7 @@ All numbers were measured with the recommended model and draft model, on one lap
 
 ## What you need
 
-- A laptop with a Snapdragon X2 Elite Extreme and 48 GB of memory, of which about 27 GB must be free, or 30 GB for contexts of 512K, 33 GB in the quiet mode. **Snapdragon X2 Elite with 64 GB: should work, nobody has tried it yet. [Testers wanted](#testers-wanted)**
+- A laptop with a Snapdragon X2 Elite Extreme and 48 GB of memory, of which about 27 GB must be free, or 30 GB for contexts of 512K, 33 GB in the quiet mode. **Snapdragon X2 Elite with 32 GB: new, and slower, because the CPU has to help; about 23 GB must be free, or 24 GB for contexts of 128K. With 64 GB: should work, nobody has tried it yet. [Testers wanted](#testers-wanted)**
 - Windows 11 on Arm
 - Adreno graphics driver 32.0.187.1 or newer. Version 32.0.181.0 is reported to make AI on the GPU much slower.
 - The [recommended models](#recommended-models), 43 GB on the SSD. For the download 46 GB must be free
@@ -148,7 +148,8 @@ TriDrake reads and writes with the GPU, so other programs that need it may slow 
 - In the long-context mode NPU and GPU together take contexts up to 262,144 tokens; with longer ones the NPU reads alone. `--mode quiet` works with 512K too, but uses more memory: while it read 502,900 tokens, about 6 GB of 48 stayed free for other programs, against 10 GB in the long-context mode.
 - When memory runs low, the NPU stops reading and the CPU takes over, slowly, until there is enough again.
 - One answer at a time. It takes text and pictures and writes text; no sound, no videos. The server keeps several conversations in memory; in the terminal there is one.
-- Other models and other kinds of chips do not work. Laptops with 32 GB do not have enough memory for this model yet.
+- Other models and other kinds of chips do not work.
+- On laptops with 32 GB NPU and CPU read, and the CPU writes ([how](docs/NPU.md#the-experts-on-the-cpu-for-computers-with-32-gb-m)). Contexts above 131,072 tokens are not tested there.
 - After the end, a second process without a window needs up to a minute, or two if it had not finished starting, to give back the memory of the NPU. Closing the window is safe at any time. Only do not end that second `tridrake.exe` in Task Manager: the NPU can then stay unusable until Windows restarts.
 
 ## Testers wanted

@@ -34,7 +34,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 
 ## Ideas for later
 
-- **Laptops with 32 GB.** With 3 bits the model would take about 16 GB [E], and NPU and GPU may use about as much there. It would be tight, and its accuracy has to be tested first. 16 and 24 GB are too little for this model.
+- **Less memory on laptops with 32 GB,** for contexts above 128K: some matrices are still there twice, about 1 GB. 16 and 24 GB are too little for this model.
 - **NPU and GPU together above 262,144 tokens** in the long-context mode, and accuracy checks beyond 261,000.
 - **The cache on the SSD** after reading, for contexts up to 1M tokens or to free memory ([DESIGN §4.8](../DESIGN.md)).
 - **CPU and GPU sharing each step of writing,** and efficiency cores that help the CPU.
