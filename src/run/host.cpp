@@ -149,6 +149,7 @@ bool Host::open_reader(const HostOptions& o) {
                 alone_gb);
         read = HostOptions::CPU_ONLY;
         if (!o.reader_optional) return false;
+        if (o.gpu_attention) fputs("--gpu-attn needs the NPU and CPU reader: the GPU does not compute the attention\n", stderr);
     }
     npu_layers = o.npu_layers ? std::min(o.npu_layers, N_LAYER - 1) : BEST_SPLIT;
     if (read == HostOptions::ON_BOTH && o.gpu_writes) {

@@ -264,8 +264,8 @@ Sometimes a batch takes 10 to 35 s instead of 2 to 4. **The cause of most of the
 
 ## The sparse layers' attention on the GPU (--gpu-attn)
 
-With `--npu-cpu --gpu-attn` the attention of the ten sparse layers runs on the GPU, and their cache (q8_0 keys
-and values, f16 index) lives in the GPU's memory, which the CPU sees too. The NPU keeps the dense weights and
+With `--gpu-attn` (it implies `--npu-cpu`) the attention of the ten sparse layers runs on the GPU, and their cache
+(q8_0 keys and values, f16 index) lives in the GPU's memory, which the CPU sees too. The NPU keeps the dense weights and
 the DeltaNet layers, the CPU the routed experts; the NPU's own state holds no cache.
 
 `GpuAttn` (src/gpu/attn.cpp) loads the sparse layers' `attn_*` and `indexer.*` weights and runs one layer's

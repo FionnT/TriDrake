@@ -60,8 +60,8 @@ Without a question it starts a conversation. In it:
   --gpu                on the GPU alone; the NPU is not used
   --npu-cpu            on NPU and CPU: the CPU computes the experts, the NPU everything else, and the CPU writes. TriDrake does this by itself
                        where NPU and GPU cannot use enough memory for the whole model, on computers with 32 GB
-  --gpu-attn           with --npu-cpu: the attention of the sparse layers runs on the GPU, which then holds their cache; for
-                       contexts too long for the NPU's address window
+  --gpu-attn           the attention of the sparse layers runs on the GPU, which then holds their cache; reads on NPU and
+                       CPU (--npu-cpu is implied); for contexts too long for the NPU's address window
   --gpu-attn-q4        the same, with Q4_0 keys and values in that cache (half the memory, a little less accurate); --gpu-attn
                        takes Q4_0 by itself when Q8_0 would not fit
   --mode quiet         the GPU writes: usually faster than the CPU and much cooler. NPU and GPU read long texts a little more slowly than in the other mode,
@@ -276,6 +276,10 @@ static void without_npu(Options& o, const char* why) {
     if (!uses_npu(o.host)) return;
     o.notes += why;
     o.host.read = o.host.read == HostOptions::ON_BOTH ? HostOptions::ON_GPU : HostOptions::CPU_ONLY;
+    if (o.host.gpu_attention) {
+        o.notes += "and the GPU's attention of the sparse layers needs the NPU and CPU reader: it is not used\n";
+        o.host.gpu_attention = o.host.gpu_attn_q4 = false;
+    }
 }
 
 static bool parse(int argc, wchar_t** argv, Options& o) {
@@ -342,9 +346,9 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         else if (k == "--npu-cpu")
             o.npu_cpu = true;
         else if (k == "--gpu-attn")
-            o.host.gpu_attention = true;
+            o.host.gpu_attention = o.npu_cpu = true; // the split reader is where the GPU's attention lives
         else if (k == "--gpu-attn-q4")
-            o.host.gpu_attention = o.host.gpu_attn_q4 = true;
+            o.host.gpu_attention = o.host.gpu_attn_q4 = o.npu_cpu = true;
         else if (k == "--gpu")
             o.gpu = true;
         else if (k == "--write-gpu") // also what became of "--mode quiet" (settings.cpp)
@@ -407,7 +411,10 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         return false;
     }
     if (o.cpu + o.npu + o.gpu + o.both + o.npu_cpu > 1) {
-        fputs("--both, --npu, --gpu, --npu-cpu and --cpu exclude each other\n", stderr);
+        fputs(o.host.gpu_attention
+                  ? "--gpu-attn reads on --npu-cpu: it cannot be combined with --both, --npu, --gpu or --cpu\n"
+                  : "--both, --npu, --gpu, --npu-cpu and --cpu exclude each other\n",
+              stderr);
         return false;
     }
     if (write && write_cpu) {
