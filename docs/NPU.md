@@ -278,15 +278,19 @@ tokens: +0.84 % (error bar 0.83 %) with `--gpu-attn`, +1.01 % (0.86 %) without.
 A Q4_0 cache (`--gpu-attn-q4`, or taken by itself when Q8_0 would leave less than 3 GiB free): keys and values are
 5,760 bytes a token instead of 10,880, the GPU flash-attn kernel reads them with `KV4`
 (third_party/patches/llama-gpu-kv4.patch, checked against the CPU: max |diff| 0.05, the stock q4_0 kernel the
-same). `DeviceState::cache_type` carries the type; `GraphReader::widen_cache` turns the reader's Q4_0 cache into
-the engine's Q8_0 one at hand-over, and `narrow_cache` turns it back when the reader takes it again.
+same). `DeviceState::cache_type` carries the type.
 
-Measured with `--gpu-attn-q4` at 70,000 tokens: 551 t/s read against 423 t/s with Q8_0 (half the bytes for K and
-V), writing 35.8 t/s with drafts; lab `nll` at 8192 tokens +1.01 % (error bar 0.86 %) against +0.84 % (0.83 %)
-with Q8_0; `--check` at 262,144 tokens: −1.9 ± 1.9 % against the CPU (Q8_0: −1.4 ± 1.8 %).
+The writer reads that cache in place: `KvCache` carries a `q4` flag and its own Q4_0 arithmetic (`math/attend4.h`:
+`dot_row4`, `add_row4`, `row4_to_float`, `q40`), and `SplitPart::cache_lendable()` lets `GraphReader::lends_cache()`
+hand the GPU's memory to the engine, so there is one cache and no copy at hand-over. `widen_cache` and
+`narrow_cache` remain for a Q4_0 cache that cannot be lent.
 
-At 1M tokens (the context cap is now 1,048,576) this machine is about a gigabyte short: the guard wants 26.5 GiB
-free for the model (18.7 GiB), the reader's Q4_0 cache (6.4 GB) and 1.6 GiB of room, and 25.4 to 26.1 GiB are
-free. The writer's own Q8_0 cache, 10.9 GB at 1M, is committed but only the rows written are touched. On a
-64 GB machine, or with a shared Q4_0 cache that the writer's attention reads itself (attend8.h is Q8_0 only),
-1M fits.
+Measured with `--gpu-attn-q4` at 70,000 tokens: 564 t/s read against 423 t/s with Q8_0 (half the bytes for K and
+V), writing 35.7 t/s with drafts, hand-over 8 ms; lab `nll` at 8192 tokens +1.01 % (error bar 0.86 %) against
++0.84 % (0.83 %) with Q8_0; `--check` at 393,216 tokens: −1.0 ± 1.7 % against the CPU's own read of the same
+Q4_0 cache (its perplexity 4.193 against 4.244 in Q8_0: the Q4_0 cache costs about 1 %). At short contexts the
+Q4_0 read is slower (369 t/s against 759 t/s at 4,608 tokens).
+
+At 1M tokens (the context cap is now 1,048,576) this 32 GB machine does not fit it: opening the reader leaves
+0.2 GiB free with 7.7 GiB of graphics memory in use, and the read stops with "memory is running low". 393,216
+tokens is the largest that ran here.

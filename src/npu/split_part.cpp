@@ -16,6 +16,9 @@ int SplitPart::piece() {
 }
 
 std::unique_ptr<LayerGraph> SplitPart::make_graph() {
+    // here and not with the first batch: the engine is handed the cache right after open(), before the first batch
+    if (gpu_attention && !gpu)
+        if (const char* s = open_gpu()) gpu_error = s;
     auto made = make_npu_graph(piece());
     if (gpu) npu->gpu = gpu.get();
     return made;
@@ -45,10 +48,7 @@ const char* SplitPart::open_gpu() {
 }
 
 const char* SplitPart::take_working_memory() {
-    if (gpu_attention) { // measure() builds the graphs, so the GPU attention has to be there before it
-        if (const char* s = open_gpu()) return s;
-        if (npu) npu->gpu = gpu.get();
-    }
+    if (!gpu_error.empty()) return gpu_error.c_str();
     for (LayerGraph::Piece& p : pieces)
         if (const char* s = p.allocate(backend, piece())) return s;
     return NpuPart::take_working_memory();

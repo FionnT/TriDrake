@@ -104,7 +104,7 @@ int GraphReader::layers_at(int rows) const {
     for (int l = 0; l < npu_layers(); ++l) held.push_back(parts[0]->weights.gib(l));
     double left = limit - used - graphics_room_taken;
     if (!npu_layers()) left -= 0.5; // the NPU's working memory
-    const double more = 2. * N_SPARSE * KvCache::ROW_BYTES * (rows - this->rows()) / 1073741824.;
+    const double more = 2. * N_SPARSE * cache_row_bytes() * (rows - this->rows()) / 1073741824.;
     if (more < 0) // the NPU may take layers back that it had before
         for (int l = npu_layers(); l < npu_most; ++l) {
             held.push_back(parts.back()->weights.gib(l));
@@ -157,7 +157,7 @@ bool GraphReader::finish_behind() {
 }
 
 double GraphReader::cache_gib(int rows) const {
-    return 2. * N_SPARSE * KvCache::ROW_BYTES * rows / 1073741824.;
+    return 2. * N_SPARSE * cache_row_bytes() * rows / 1073741824.;
 }
 
 std::vector<Step> GraphReader::steps_from(int rows) const {
@@ -455,7 +455,7 @@ Reader::Spare GraphReader::spare() {
 
 bool GraphReader::lends_cache() const {
     for (auto& p : parts)
-        if (p->state.outside()) return true;
+        if (p->cache_lendable()) return true;
     return false;
 }
 
@@ -504,7 +504,7 @@ void GraphReader::attach(Engine& e) {
         k[a] = (uint8_t*) cache_of(a).keys[a]->data;
         v[a] = (uint8_t*) cache_of(a).values[a]->data;
     }
-    e.cache.attach(k, v, rows());
+    e.cache.attach(k, v, rows(), cache_of(0).keys[0]->type == GGML_TYPE_Q4_0);
 }
 
 void GraphReader::lend_cache(Engine& e) {
@@ -552,8 +552,10 @@ void GraphReader::hand_over(Engine& e) {
     work.push_back([=, this, &e] { unpack_history(state_of(1).ngram, n, e.ngram_ring.p); });
     in_parallel(work);
 
-    if (cache_of(0).keys[0]->type == GGML_TYPE_Q4_0) widen_cache(e, n);
-    else if (!e.cache.uses((const uint8_t*) cache_of(0).keys[0]->data)) lend_cache(e);
+    if (!e.cache.uses((const uint8_t*) cache_of(0).keys[0]->data)) {
+        if (cache_of(0).keys[0]->type == GGML_TYPE_Q4_0) widen_cache(e, n); // Q4_0 that the engine cannot use in place
+        else lend_cache(e);
+    }
     e.taken(seen.data(), n);
 }
 

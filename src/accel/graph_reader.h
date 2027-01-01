@@ -105,7 +105,9 @@ private:
     int layers_at(int rows) const; // that the NPU can have then; -1: there is no room for so many rows
     bool resize(int rows, int npu_layers);
     const char* move(int rows, int npu_layers);
-    double cache_gib(int rows) const;             // keys and values of all layers
+    double cache_gib(int rows) const;
+    // bytes of one row of keys (or values) in the reader's cache: 544 in Q8_0, 288 in Q4_0
+    size_t cache_row_bytes() const { return ggml_row_size(cache_of(0).keys[0]->type, N_KV_HEAD * HEAD_DIM); }             // keys and values of all layers
     std::vector<Step> steps_from(int rows) const; // the sizes that the cache can have before it is so long
     Layout layout_for(int read, int tokens) const;
     bool finish_behind(); // the second processor's batches

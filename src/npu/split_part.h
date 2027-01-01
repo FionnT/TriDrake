@@ -44,6 +44,8 @@ private:
     const char* measure(size_t& size) override { return npu->measure(size, &pieces[0]); }
 
     int fresh_rows(int rows) override { return gpu_attention ? 0 : NpuPart::fresh_rows(rows); }
+    // with --gpu-attn the cache is in the GPU's memory, which the CPU sees too: the writer uses it in place
+    bool cache_lendable() const override { return gpu_attention || NpuPart::cache_lendable(); }
 
     size_t beside() const override { return 2 * LayerGraph::Piece::bytes(piece()); }
 
@@ -55,6 +57,7 @@ private:
     bool gpu_attention = false, gpu_attn_q4 = false;
     std::unique_ptr<GpuAttn> gpu; // nullptr until the first batch
     const char* open_gpu();
+    std::string gpu_error; // why the GPU's attention could not be opened
 };
 
 } // namespace tridrake

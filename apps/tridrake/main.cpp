@@ -446,7 +446,7 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             "restart of Windows\n";
     else if (o.host.context > 262144 && o.host.gpu_attention)
         o.notes += "note: with --gpu-attn the sparse layers' cache takes Q4_0 keys and values when Q8_0 would not fit "
-                   "(6.4 KB a token against 11.5), and the writer's own cache stays Q8_0\n";
+                   "(6.4 KB a token against 11.5); the writer reads that cache in place\n";
     else if (o.host.context > 262144)
         o.notes += "note: a context of 524,288 tokens needs about 33 GiB of free memory\n";
     o.host.reader_optional = true;
