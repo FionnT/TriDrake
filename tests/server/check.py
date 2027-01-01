@@ -67,6 +67,13 @@ WEATHER = {'name': 'get_weather', 'description': 'Current weather of a city',
                'city': {'type': 'string'}, 'days': {'type': 'integer', 'description': 'number of days to forecast'}}}}
 
 
+def writer():
+    """who has written the last answer: the GPU can take over between two questions, and it rounds differently from the CPU"""
+    time.sleep(0.3)  # the server's line comes after the answer
+    lines = [l for l in open(LOG, encoding='utf-8', errors='replace').read().splitlines() if re.search(r'; wrote \d+', l)]
+    return 'GPU' if lines and ' on the GPU in ' in lines[-1].split('; wrote ')[-1] else 'CPU'
+
+
 def conversation():
     """what is known stays known, and going back gives the same text as reading everything again"""
     first = [user('Name three rivers in Europe, one per line, nothing else.')]
@@ -75,9 +82,11 @@ def conversation():
     second = first + [a, user('Which of them is the longest? One short sentence.')]
     b, v, known, _ = chat(second)
     check('the next message is read alone', known == u['prompt_tokens'] + u['completion_tokens'], f"{known} of {v['prompt_tokens']} known: {b['content']}")
+    wrote = writer()
     again, v2, known, _ = chat(second)
     check('the same question again reads nothing', known == v['prompt_tokens'], f"{known} of {v['prompt_tokens']} known")
-    check('and gets the same answer', again['content'] == b['content'])
+    if writer() != wrote: b, again = again, chat(second)[0]  # both from the same one
+    check('and gets the same answer', again['content'] == b['content'], f'written by the {writer()}' + (f', before by the {wrote}' if writer() != wrote else ''))
     other, w, known, _ = chat(first + [a, user('Which of them flows through Vienna? Answer with the name.')])
     check('a changed message goes back only as far as it must', known >= u['prompt_tokens'], f"{known} of {w['prompt_tokens']} known: {other['content']}")
     chat([user('Say hello.')])  # another conversation: this one is too short to be kept
