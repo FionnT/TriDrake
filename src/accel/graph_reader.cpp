@@ -459,6 +459,45 @@ bool GraphReader::lends_cache() const {
     return false;
 }
 
+void GraphReader::widen_cache(Engine& e, int n) {
+    if (e.cache.rows() < n) e.cache.leave(std::max(n, e.cache.rows()));
+    std::vector<std::function<void()>> work;
+    for (int a = 0; a < N_SPARSE; ++a) {
+        const DeviceState& state = cache_of(a);
+        const ggml_tensor* k = state.keys[a];
+        const ggml_tensor* v = state.values[a];
+        work.push_back([=, &e] {
+            const ggml_type_traits* t = ggml_get_type_traits(GGML_TYPE_Q4_0);
+            const size_t half = ggml_row_size(GGML_TYPE_Q4_0, HEAD_DIM);
+            float kf[HEAD_DIM], vf[HEAD_DIM];
+            for (int p = 0; p < n; ++p)
+                for (int g = 0; g < N_KV_HEAD; ++g) {
+                    t->to_float((const uint8_t*) k->data + size_t(p) * k->nb[1] + g * half, kf, HEAD_DIM);
+                    t->to_float((const uint8_t*) v->data + size_t(p) * v->nb[1] + g * half, vf, HEAD_DIM);
+                    e.cache.write(a, g, p, kf, vf);
+                }
+        });
+    }
+    in_parallel(work);
+}
+
+void GraphReader::narrow_cache(Engine& e, int a, int n, const DeviceState& state) {
+    const ggml_type_traits* t8 = ggml_get_type_traits(GGML_TYPE_Q8_0);
+    const size_t half = ggml_row_size(GGML_TYPE_Q4_0, HEAD_DIM);
+    uint8_t* const keys = (uint8_t*) state.keys[a]->data;
+    uint8_t* const values = (uint8_t*) state.values[a]->data;
+    float row[HEAD_DIM];
+    for (int p = 0; p < n; ++p)
+        for (int g = 0; g < N_KV_HEAD; ++g) {
+            t8->to_float(e.cache.key(a, g, p), row, HEAD_DIM);
+            ggml_quantize_chunk(GGML_TYPE_Q4_0, row, keys + size_t(p) * state.keys[a]->nb[1] + g * half, 0, 1,
+                                HEAD_DIM, nullptr);
+            t8->to_float(e.cache.value(a, g, p), row, HEAD_DIM);
+            ggml_quantize_chunk(GGML_TYPE_Q4_0, row, values + size_t(p) * state.values[a]->nb[1] + g * half, 0, 1,
+                                HEAD_DIM, nullptr);
+        }
+}
+
 void GraphReader::attach(Engine& e) {
     uint8_t *k[N_SPARSE], *v[N_SPARSE];
     for (int a = 0; a < N_SPARSE; ++a) {
@@ -513,7 +552,8 @@ void GraphReader::hand_over(Engine& e) {
     work.push_back([=, this, &e] { unpack_history(state_of(1).ngram, n, e.ngram_ring.p); });
     in_parallel(work);
 
-    if (!e.cache.uses((const uint8_t*) cache_of(0).keys[0]->data)) lend_cache(e);
+    if (cache_of(0).keys[0]->type == GGML_TYPE_Q4_0) widen_cache(e, n);
+    else if (!e.cache.uses((const uint8_t*) cache_of(0).keys[0]->data)) lend_cache(e);
     e.taken(seen.data(), n);
 }
 
@@ -590,13 +630,17 @@ bool GraphReader::take_prefix(Engine& e, int layers) {
                        Engine::DIM * sizeof(float));
         });
         if (shared) continue;
+        if (state.keys[a]->type == GGML_TYPE_Q4_0) {
+            work.push_back([=, &e, &state] { narrow_cache(e, a, n, state); });
+            continue;
+        }
         work.push_back([=, &e, &state] { memcpy(state.keys[a]->data, e.cache.key(a, 0, 0), n * KvCache::ROW_BYTES); });
         work.push_back(
             [=, &e, &state] { memcpy(state.values[a]->data, e.cache.value(a, 0, 0), n * KvCache::ROW_BYTES); });
     }
     work.push_back([=, this, &e] { pack_history(e.ngram_ring.p, n, state_of(1).ngram); });
     in_parallel(work);
-    if (!shared) lend_cache(e);
+    if (!shared && cache_of(0).keys[0]->type != GGML_TYPE_Q4_0) lend_cache(e);
     e.wrote_from = INT_MAX;
     seen = e.history;
     featn = 0;

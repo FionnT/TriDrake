@@ -275,6 +275,17 @@ At 70,000 tokens the read is 423 t/s against the NPU's own attention's 555 t/s: 
 window or RAM runs out, the NPU is faster and `--gpu-attn` only adds the per-layer hand-over. Lab `nll` at 8192
 tokens: +0.84 % (error bar 0.83 %) with `--gpu-attn`, +1.01 % (0.86 %) without.
 
-What it does not do yet: a q4_0 cache. At 1M tokens the q8_0 cache is 11.4 GB and does not fit beside the 17.8
-GiB of expert tiles; the GPU flash-attn kernel has a Q4_0 path (`KV4` in third_party/patches, checked against
-the CPU to 0.05) but `DeviceState` still makes q8_0 keys, and the CPU writer's own cache is q8_0.
+A Q4_0 cache (`--gpu-attn-q4`, or taken by itself when Q8_0 would leave less than 3 GiB free): keys and values are
+5,760 bytes a token instead of 10,880, the GPU flash-attn kernel reads them with `KV4`
+(third_party/patches/llama-gpu-kv4.patch, checked against the CPU: max |diff| 0.05, the stock q4_0 kernel the
+same). `DeviceState::cache_type` carries the type; `GraphReader::widen_cache` turns the reader's Q4_0 cache into
+the engine's Q8_0 one at hand-over, and `narrow_cache` turns it back when the reader takes it again.
+
+Measured with `--gpu-attn-q4` at 70,000 tokens: 551 t/s read against 423 t/s with Q8_0 (half the bytes for K and
+V), writing 35.8 t/s with drafts; lab `nll` at 8192 tokens +1.01 % (error bar 0.86 %) against +0.84 % (0.83 %)
+with Q8_0; `--check` at 262,144 tokens: −1.9 ± 1.9 % against the CPU (Q8_0: −1.4 ± 1.8 %).
+
+At 1M tokens on a 32 GB machine it still does not fit: the reader's Q4_0 cache is 6.4 GB, the writer's own Q8_0
+cache 10.9 GB, the model 20.1 GB and the NPU 1.5 GB — about 17 GB of cache where roughly 6 GiB is free after
+the model is warm. A shared Q4_0 cache, which the writer's attention would have to read itself (attend8.h is
+Q8_0 only), is what 1M needs next.

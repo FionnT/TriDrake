@@ -18,7 +18,8 @@ public:
 
     // gpu_attention: the attention of the sparse layers runs on the GPU, with their cache in the GPU's memory; the NPU
     // keeps everything else and its own cache is not allocated (--gpu-attn).
-    explicit SplitPart(bool gpu_attention = false) : gpu_attention(gpu_attention) {
+    explicit SplitPart(bool gpu_attention = false, bool gpu_attn_q4 = false)
+        : gpu_attention(gpu_attention), gpu_attn_q4(gpu_attn_q4) {
         weights.routed = false;
         state.no_cache = gpu_attention;
     }
@@ -51,7 +52,7 @@ private:
     LayerGraph::Piece pieces[2];
     Engine* engine = nullptr;
     std::unique_ptr<ExpertBatch> experts;
-    bool gpu_attention = false;
+    bool gpu_attention = false, gpu_attn_q4 = false;
     std::unique_ptr<GpuAttn> gpu; // nullptr until the first batch
     const char* open_gpu();
 };

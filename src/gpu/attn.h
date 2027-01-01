@@ -15,7 +15,8 @@ public:
     ~GpuAttn() { close(); }
 
     // rows: tokens the cache holds now; most: how far it can grow. Loads the attention weights of the sparse layers.
-    const char* open(const Model& M, int rows, int most);
+    // cache_type: GGML_TYPE_Q8_0 or GGML_TYPE_Q4_0 for keys and values
+    const char* open(const Model& M, int rows, int most, ggml_type cache_type = GGML_TYPE_Q8_0);
     void close();
 
     // tokens [at, at + tokens) of layer l: the mixed stream in, the attention output out ([tokens][N_EMBD] each)

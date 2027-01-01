@@ -39,6 +39,9 @@ public:
     }
 
     bool lends_cache() const override;
+    // The reader's cache is Q4_0 for long texts (in the GPU's memory); the engine's own is Q8_0.
+    void widen_cache(Engine& e, int n);
+    void narrow_cache(Engine& e, int a, int n, const DeviceState& state);
     void lend_cache(Engine& e) override;
     bool make_room(int tokens) override;
     bool can_hold(int tokens) override;

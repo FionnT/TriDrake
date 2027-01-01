@@ -3,6 +3,8 @@
 #include "base/options.h"
 #include <algorithm>
 #include <cstdio>
+#define NOMINMAX
+#include <windows.h>
 #include <semaphore>
 #include <thread>
 
@@ -23,7 +25,12 @@ std::unique_ptr<LayerGraph> SplitPart::make_graph() {
 const char* SplitPart::open_gpu() {
     if (gpu) return nullptr;
     auto made = std::make_unique<GpuAttn>();
-    if (const char* s = made->open(*model, state.rows, state.most)) return s;
+    // Q4_0 keys and values when Q8_0 would not fit in what is free: the cache is in ordinary memory too
+    const size_t q8 = size_t(state.rows) * 2 * N_SPARSE * ggml_row_size(GGML_TYPE_Q8_0, N_KV_HEAD * HEAD_DIM);
+    MEMORYSTATUSEX mem{sizeof(mem)};
+    GlobalMemoryStatusEx(&mem);
+    const bool tight = gpu_attn_q4 || q8 + (size_t(3) << 30) > mem.ullAvailPhys; // keep 3 GiB free
+    if (const char* s = made->open(*model, state.rows, state.most, tight ? GGML_TYPE_Q4_0 : GGML_TYPE_Q8_0)) return s;
     gpu = std::move(made);
     // The cache lies in the GPU's memory, which the CPU sees too: the reader's state points at those tensors, so the
     // writer and hand_over() find keys, values and index where they expect them (accel/graph_reader.cpp).

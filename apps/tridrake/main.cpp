@@ -62,6 +62,8 @@ Without a question it starts a conversation. In it:
                        where NPU and GPU cannot use enough memory for the whole model, on computers with 32 GB
   --gpu-attn           with --npu-cpu: the attention of the sparse layers runs on the GPU, which then holds their cache; for
                        contexts too long for the NPU's address window
+  --gpu-attn-q4        the same, with Q4_0 keys and values in that cache (half the memory, a little less accurate); --gpu-attn
+                       takes Q4_0 by itself when Q8_0 would not fit
   --mode quiet         the GPU writes: usually faster than the CPU and much cooler. NPU and GPU read long texts a little more slowly than in the other mode,
                        because the GPU needs the whole model for writing. With --gpu: without the NPU. --write-gpu is the same.
                        This is the default for contexts of up to 262144 tokens
@@ -341,6 +343,8 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
             o.npu_cpu = true;
         else if (k == "--gpu-attn")
             o.host.gpu_attention = true;
+        else if (k == "--gpu-attn-q4")
+            o.host.gpu_attention = o.host.gpu_attn_q4 = true;
         else if (k == "--gpu")
             o.gpu = true;
         else if (k == "--write-gpu") // also what became of "--mode quiet" (settings.cpp)
@@ -440,6 +444,9 @@ static bool parse(int argc, wchar_t** argv, Options& o) {
         o.notes +=
             "note: with llama.cpp's reader, contexts over 131,072 tokens are untested; a crash of the NPU needs a "
             "restart of Windows\n";
+    else if (o.host.context > 262144 && o.host.gpu_attention)
+        o.notes += "note: with --gpu-attn the sparse layers' cache takes Q4_0 keys and values when Q8_0 would not fit "
+                   "(6.4 KB a token against 11.5), and the writer's own cache stays Q8_0\n";
     else if (o.host.context > 262144)
         o.notes += "note: a context of 524,288 tokens needs about 33 GiB of free memory\n";
     o.host.reader_optional = true;

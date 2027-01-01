@@ -3,8 +3,9 @@
 
 namespace tridrake {
 
-const char* GpuAttn::open(const Model& M, int rows_, int most_) {
+const char* GpuAttn::open(const Model& M, int rows_, int most_, ggml_type cache_type) {
     close();
+    state.cache_type = cache_type;
     device = gpu_device(problem);
     if (!device.dev) return problem;
     rows = rows_;
