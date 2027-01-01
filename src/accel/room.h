@@ -18,6 +18,21 @@ struct Room {
 
 Room graphics_room();
 
+struct Ram {
+    double total, free; // GiB
+};
+
+Ram ram(); // TRIDRAKE_TEST_RAM=31.6/26 (total/free) imitates another computer where it is decided who reads
+
+// Who reads if nobody has asked for a mode and the GPU could write? On a computer with 32 GB whose limit has been raised (scripts/graphics-memory.ps1) the
+// GPU would leave the NPU only a few layers. Then the NPU alone is faster, and the CPU writes, as it does there without the raised limit.
+// layers: that the NPU would get beside a GPU that writes. takes: GiB of RAM for the NPU alone
+enum class SmallChoice { AS_ASKED, NPU_ALONE, NPU_AND_CPU };
+SmallChoice choice_for_small(const Ram& ram, int layers, double takes);
+
+// GiB of RAM for the NPU alone with weights and cache of so many GB, the draft model included [measured: 22.2 with 16K tokens, 23.5 with 128K]
+double ram_for_npu_alone(double gb);
+
 // GB that weights and cache can take with a limit of so many GiB, on the NPU or the GPU alone or on both together. The rest is working memory: what was
 // measured with a limit of 31.62 GiB and the longest contexts tested, 512K tokens alone and 256K together.
 double room_for_model(double limit, bool together);

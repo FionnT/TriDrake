@@ -68,6 +68,15 @@ try {
     Invoke-Script 'nothing'
     Check 'the second time each is checked once, and none is downloaded' ((Test-AllRight) -and (Get-Checks 'model.gguf') -eq 1 -and (Get-Checks 'draft.gguf') -eq 1 -and (Get-Checks 'mmproj.gguf') -eq 1)
 
+    # the script for the graphics memory, here a stand-in
+    New-Case 'offer'
+    [IO.File]::WriteAllText("$case\graphics-memory.ps1", "'the offer: ' + (Read-Host 'Change it?')")
+    Invoke-Script 'files'
+    Check '-Yes does not offer to raise the limit for graphics memory' ((Test-AllRight) -and -not (Test-Said 'the offer'))
+    Remove-Item "$models\*"
+    Invoke-Script 'files' '' '(echo y& echo n) | '
+    Check 'without it the offer comes after the models, with a question of its own' ((Test-AllRight) -and (Test-Said 'the offer: n') -and (Get-Settings).model)
+
     # the draft model is missing in the next three: it must not be downloaded before the others are found wrong
     New-Case 'size' @{ 'model.gguf' = $right['model.gguf'][0..999]; 'mmproj.gguf' = $right['mmproj.gguf'] + 1 }
     Invoke-Script 'files'

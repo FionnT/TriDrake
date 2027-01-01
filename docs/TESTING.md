@@ -44,7 +44,7 @@ scripts\test.ps1 -Package <folder>\tridrake-<version>-windows-arm64.zip
 
 To see that it notices a fault: unpack the package, take `ggml-opencl.dll` out, and test that folder with `-Gpu`. It has to fail: the server says that a file is missing, and does not start.
 
-`tests/package/check.ps1` checks all this with made-up packages, and that the links in our README lead to something in the package; `test.ps1 -Unit` runs it, and `tests/installer/check.ps1` for `get-models.ps1`.
+`tests/package/check.ps1` checks all this with made-up packages, and that the links in our README lead to something in the package; `test.ps1 -Unit` runs it, and `tests/installer/check.ps1` for `get-models.ps1` and `tests/memory/check.ps1` for `graphics-memory.ps1`, which never touches the real registry in there.
 
 **Updates:** `tests/update/check.py` lets the real program update itself from made-up releases on a server of its own, in a folder of its own, and breaks them in every way that came to mind. `test.ps1 -Unit` runs it with the build from source, `-Package` with the package's program. In both cases it must leave exactly the new version or exactly the old one.
 

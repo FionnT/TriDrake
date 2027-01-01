@@ -112,6 +112,35 @@ bool Host::open_reader(const HostOptions& o) {
             gb, alone_gb);
         read = HostOptions::ON_NPU_AND_CPU;
     }
+    constexpr double GIB = 1.073741824; // in GB
+    std::vector<double> weights;
+    for (int l = 0; l < N_LAYER; ++l) weights.push_back(M.shared_gb(l, l + 1) / GIB);
+    // Beside a GPU that writes. The index of the whole context is there from the start: 128 numbers of 16 bits for four tokens and layer
+    const int first = o.first_rows ? std::min(o.context, o.first_rows) : o.context;
+    const double cache = cache_gb(first), index = (o.context - first) * 0.64e3 / 1e9;
+    auto layers_if_used = [&](double used, int prefix) {
+        return layers_for_npu(room.limit - used - (index + DeviceWeights::widened_gb(M)) / GIB, weights, cache / GIB,
+                              o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT, prefix);
+    };
+    if (read == HostOptions::ON_BOTH && o.gpu_writes && o.free_choice && !o.npu_layers && o.own_graph) {
+        // with what other programs usually use, so that the same computer always gets the same mode, apart from its free RAM
+        switch (choice_for_small(ram(), layers_if_used(OTHERS_USE, 0), ram_for_npu_alone(gb))) {
+        case SmallChoice::NPU_ALONE:
+            fputs("with this much memory the NPU alone reads faster than together with the GPU, and the CPU writes. "
+                  "--mode quiet changes that\n",
+                  stderr);
+            read = HostOptions::ON_NPU;
+            break;
+        case SmallChoice::NPU_AND_CPU:
+            fprintf(stderr,
+                    "%.1f GiB of memory are free, too little for the NPU alone: the CPU computes the experts for it\n",
+                    ram().free);
+            read = HostOptions::ON_NPU_AND_CPU;
+            break;
+        default:
+            break;
+        }
+    }
     if (read == HostOptions::ON_NPU_AND_CPU) gb = M.shared_gb(0, N_LAYER, false) + cache_gb(o.context, o.gpu_attention);
     encoder_fits = gb + ENCODER_GB <= alone_gb; // both_gb leaves enough room in any case
     if (read != HostOptions::CPU_ONLY && gb > alone_gb) {
@@ -123,24 +152,16 @@ bool Host::open_reader(const HostOptions& o) {
     }
     npu_layers = o.npu_layers ? std::min(o.npu_layers, N_LAYER - 1) : BEST_SPLIT;
     if (read == HostOptions::ON_BOTH && o.gpu_writes) {
-        constexpr double GIB = 1.073741824; // in GB
-        std::vector<double> weights;
-        for (int l = 0; l < N_LAYER; ++l) weights.push_back(M.shared_gb(l, l + 1) / GIB);
-        // the index of the whole context is there from the start: 128 numbers of 16 bits for four tokens and layer
-        const int first = o.first_rows ? std::min(o.context, o.first_rows) : o.context;
-        const double cache = cache_gb(first), index = (o.context - first) * 0.64e3 / 1e9,
-                     free = room.limit - room.used - (index + DeviceWeights::widened_gb(M)) / GIB;
         if (o.hybrid) {
             // Require the full 27/13 reader. Layers 0..13 have only one mapping.
-            const int fit =
-                layers_for_npu(free, weights, cache / GIB, o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT, CPU_PREFIX);
+            const int fit = layers_if_used(room.used, CPU_PREFIX);
             if (fit < BEST_SPLIT || npu_layers != BEST_SPLIT) {
                 fprintf(stderr, "hybrid needs 27 NPU layers, budget allows %d\n", fit);
                 return false;
             }
             fprintf(stderr, "hybrid reader 27/13, writer 14 CPU / 26 GPU\n");
         } else if (!o.npu_layers)
-            npu_layers = layers_for_npu(free, weights, cache / GIB, o.encoder.empty() ? 0 : ENCODER_GB, BEST_SPLIT);
+            npu_layers = layers_if_used(room.used, 0);
         if (!npu_layers) {
             fputs("there is no room for the NPU next to a GPU that writes: the GPU reads alone. Closing other programs "
                   "or a smaller model makes room\n",

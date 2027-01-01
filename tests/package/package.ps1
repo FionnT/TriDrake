@@ -6,7 +6,7 @@ $PackageRuntime = 'msvcp140.dll', 'msvcp140_atomic_wait.dll', 'vcruntime140.dll'
 
 # Everything in the package that is a text: at the same places as in the repository, so that the links between them work. Only the licenses stand at the top.
 function Copy-PackageTexts([string]$root, [string]$to) {
-    Copy-Item "$root\LICENSE", "$root\README.md", "$root\DESIGN.md", "$root\scripts\get-models.ps1" $to
+    Copy-Item "$root\LICENSE", "$root\README.md", "$root\DESIGN.md", "$root\scripts\get-models.ps1", "$root\scripts\graphics-memory.ps1" $to
     New-Item -ItemType Directory "$to\docs", "$to\licenses", "$to\third_party\patches" | Out-Null
     Copy-Item "$root\docs\*.md" "$to\docs"
     Copy-Item "$root\third_party\README.md" "$to\third_party"

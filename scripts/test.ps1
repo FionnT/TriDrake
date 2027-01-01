@@ -93,9 +93,10 @@ if ($Unit) {
             if ($LASTEXITCODE -ne 1 -or "$said" -notmatch 'llama\.dll, or a file that it needs, is missing') { throw "without llama.dll TriDrake must say what is missing, but it said (exit $LASTEXITCODE): $said" }
         } finally { Remove-Item -Recurse $few }
     } finally { $env:PATH = $old }
-    # these four have nothing to do with each other, so they run at the same time
+    # these five have nothing to do with each other, so they run at the same time
     $shell = (Get-Process -Id $PID).Path; $temp = [IO.Path]::GetTempPath()
-    $checks = foreach ($c in @{ Folder = 'guard'; What = 'the memory guard' }, @{ Folder = 'installer'; What = 'the installer' }, @{ Folder = 'package'; What = 'the checks for a package' }, @{ Folder = 'update'; What = 'updates' }) {
+    $checks = foreach ($c in @{ Folder = 'guard'; What = 'the memory guard' }, @{ Folder = 'installer'; What = 'the installer' }, @{ Folder = 'package'; What = 'the checks for a package' }, @{ Folder = 'update'; What = 'updates' },
+        @{ Folder = 'memory'; What = 'the script for the graphics memory' }) {
         $c.Log = Join-Path $temp "tridrake-$($c.Folder)-$PID.txt"
         $c.Run = Start-Process $shell -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$TriDrakeRoot\tests\$($c.Folder)\check.ps1`"" -NoNewWindow -PassThru -RedirectStandardOutput $c.Log -RedirectStandardError "$($c.Log).err"
         $null = $c.Run.Handle # without this Windows PowerShell does not learn the exit code

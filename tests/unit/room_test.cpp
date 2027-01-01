@@ -39,6 +39,18 @@ TEST(the_room_follows_from_what_windows_allows) {
     CHECK(room_for_model(0, false) > 0);
 }
 
+// 32 GB with the limit raised to 80%: 25.3 GiB. Measured there with Tiiny's version: beside a GPU that writes the NPU gets 8 or 9 layers.
+TEST(a_laptop_with_32_gb_and_the_raised_limit) {
+    const double takes_16k = ram_for_npu_alone(19.9), takes_128k = ram_for_npu_alone(21.2);
+    CHECK(takes_16k > 22.1 && takes_16k < 22.6 && takes_128k > 23.4 && takes_128k < 23.9);
+    CHECK(choice_for_small({31.6, 26}, 9, takes_16k) == SmallChoice::NPU_ALONE);
+    CHECK(choice_for_small({31.6, 26}, 0, takes_128k) == SmallChoice::NPU_ALONE);
+    CHECK(choice_for_small({31.6, 25.5}, 9, takes_128k) == SmallChoice::NPU_AND_CPU); // would fall below 2 GiB
+    CHECK(choice_for_small({31.6, 30}, 20, takes_16k) == SmallChoice::AS_ASKED);      // a small model: enough layers
+    for (const double ram : {47.6, 63.6}) // the GPU writes there, whatever is free and however large the model is
+        for (const int n : {0, 4, 27}) CHECK(choice_for_small({ram, 24}, n, takes_16k) == SmallChoice::AS_ASKED);
+}
+
 // On 64 GB the GPU can hold the whole model and the NPU still has all the layers it reads best.
 TEST(a_laptop_with_64_gb) {
     CHECK(layers(47.3, SMALL, CACHE) == 27);
