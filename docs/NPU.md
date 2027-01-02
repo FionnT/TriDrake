@@ -346,6 +346,12 @@ Past that the stream reader's images are what runs out: at 507,904 tokens (7 shi
 and at 1M (19 shifted, 9 GiB) the read stops with "memory is running low", where the split with `--gpu-attn-q4`
 still reads at 507,904. So the combination's range here is 262,144 tokens, and the split's is 507,904.
 
+When the stream reader cannot open — more kinds of layers than its four slots can hold (a long context takes
+more CPU layers, and so more shifted ones: at 240,000 tokens six shifted layers of the Uncensored file are six
+kinds), or the memory — TriDrake reads on NPU and CPU instead (`the stream reader cannot open on this model here:
+reading on NPU and CPU instead`), the split reader, so the NPU keeps working: `--check --stream --ctx 240000` on
+the Uncensored file reads at 827 t/s there against 148 t/s on the CPU alone.
+
 A slot holds the tensors of one kind of layer, and a kind is a layer's list of tensors **with their types**
 (`kinds_of` in `accel/weights.cpp`): the Uncensored Q4_0 has experts in q4_1 and q4_0, `attn_q` in q6_K and q4_0,
 `ssm_out` in q8_0 and q4_0, so its layers are ten kinds where Huihui's Q4_0 has two. Before the types were part of

@@ -227,6 +227,16 @@ bool Host::open_reader(const HostOptions& o) {
         if (with_reader && writing)
             writer = std::make_unique<GpuWriter>(static_cast<GraphReader&>(*reader), *writing, M);
         if (with_reader || !o.reader_optional) return with_reader;
+        if (partial) {
+            // The stream reader could not open here (more kinds of layers than its slots, or the memory): the split reader keeps the
+            // NPU working, the CPU computing the experts itself rather than shifting the layers in.
+            fprintf(stderr, "the stream reader cannot open on this model here: reading on NPU and CPU instead\n");
+            partial = 0;
+            read = HostOptions::ON_NPU_AND_CPU;
+            leaving.reset();
+            reader.reset();
+            continue;
+        }
         // Both, then the GPU if it is to write, then the NPU
         const bool gpu_next = read == HostOptions::ON_BOTH && o.gpu_writes;
         if (o.read != HostOptions::ON_BOTH || read == HostOptions::ON_NPU || read == HostOptions::ON_NPU_AND_CPU)
