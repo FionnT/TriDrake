@@ -8,12 +8,12 @@ This page says what the parts are, who owns what, and which rules hold everywher
 
 | Processor | Work | Why |
 |---|---|---|
-| NPU | Reads prompts alone with `--npu`, without our GPU library, and with contexts above 262,144 tokens: batches of up to 2,048 tokens | 600–930 tokens/s, quiet. A single token costs almost as much as a small batch |
+| NPU | Reads prompts alone with `--npu`, without our GPU library, and with contexts above 262,144 tokens if the CPU writes: batches of up to 2,048 tokens | 600–930 tokens/s, quiet. A single token costs almost as much as a small batch |
 | CPU, 12 fast cores | Writes: one to eight tokens per pass. Also reads messages of up to about 90 tokens | Lowest delay per pass, and it can skip what sparse attention does not pick |
 | CPU, efficiency cores | Reads n-gram rows from the SSD, copies state | Never waits on the fast cores |
 | NPU and GPU together | Read prompts: the NPU computes layers 0 to 26 of a batch, the GPU the other 13 while the NPU is at the next batch ([GPU.md](GPU.md#together-with-the-npu)) | 1.3 to 1.4 times the NPU alone on long texts, slower than it below about 3,000 tokens |
 | GPU | Reads prompts alone with `--gpu` ([GPU.md](GPU.md)) | About half the NPU's speed, nearly the same at every length, and ready after 17 instead of 60 seconds |
-| GPU | Writes in the quiet mode, the default for contexts of up to 262,144 tokens, draft model included ([GPU.md](GPU.md#writing)) | About as fast as the CPU with drafts, 10% slower without, for less than half the power. The GPU then holds all layers, and the NPU reads as many of them as there is room for, [in the GPU's memory](GPU.md#reading-with-the-npu-writing-on-the-gpu). The cache begins small then and grows |
+| GPU | Writes in the quiet mode, the default for contexts of up to 262,144 tokens and, with [enough memory](GPU.md#memory-shared-with-the-npu), for longer ones, draft model included ([GPU.md](GPU.md#writing)) | About as fast as the CPU with drafts, 10% slower without, for less than half the power. The GPU then holds all layers, and the NPU reads as many of them as there is room for, [in the GPU's memory](GPU.md#reading-with-the-npu-writing-on-the-gpu). The cache begins small then and grows |
 
 ## Layers
 
@@ -72,7 +72,7 @@ A saved conversation (`src/run/saved.h`) is this table plus the tokens, written 
 6. **Store in 8 bits, calculate in 16.** The cache is Q8_0, but queries keep 16 bits. With 8-bit queries the attention error grows from 0.3% to 1.3%.
 7. **Stay inside the NPU's address window.** The index, the working memory and, up to 128K of context, the cache share about 3.2 GB; weights and longer caches are mapped outside it, where the NPU can only read. Working memory grows with context times batch. Before any work, `LlamaReader::fits` or `NpuGraph::measure` checks the real sizes, because what does not fit crashes it. Between batches it also stops when free memory falls below `min_free`. That is no failure: the CPU goes on from what has been read, and the reader takes over again as soon as there is enough memory (`Reader::shortage`). The same holds when other programs use up the graphics memory for a while.
 8. **No silent fallback in tests.** A failed NPU read makes a measurement fail. Only the `tridrake` app may go on with less, the NPU without the GPU or the CPU alone, and it says so.
-9. **NPU and GPU memory together stay below 31.6 GiB,** and a page that both use counts twice. Above that, the GPU has returned wrong values without an error, and the NPU has slowed down or stopped ([GPU.md](GPU.md#memory-shared-with-the-npu)). A reader for the whole model takes about 26 GiB, so TriDrake never opens two of them. Reading together, each device holds only its own layers, 26 to 28 GiB in all, and the context is limited to 262,144 tokens.
+9. **NPU and GPU memory together stay below Windows' limit,** 31.6 GiB on a laptop with 48 or 38.1 if it [has been raised](GPU.md#memory-shared-with-the-npu), and a page that both use counts twice. Above that, the GPU has returned wrong values without an error, and the NPU has slowed down or stopped ([GPU.md](GPU.md#memory-shared-with-the-npu)). A reader for the whole model takes about 26 GiB, so TriDrake never opens two of them. Reading together, each device holds only its own layers, 26 to 28 GiB in all, and the context is limited to 262,144 tokens.
 
 ## Updates
 

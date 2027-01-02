@@ -20,12 +20,15 @@ std::vector<std::string> with_command_line(const std::vector<std::string>& setti
                                            const std::vector<std::string>& command_line);
 
 // The mode if nobody has chosen one: quiet, where the GPU writes, or long-context, where the CPU does. The quiet one writes faster on average and takes
-// less than half the power. It takes 1.2 to 1.5 times as long to read, because layers have to change hands before the GPU can write. Whoever wants a
-// context longer than this waits minutes for that, and little memory is left. With few fast cores the CPU would write slowly.
+// less than half the power. With few fast cores the CPU would write slowly.
+// Longer contexts than this need much graphics memory for the quiet mode. 502,900 tokens [measured, 48 GB]: with a limit of 31.6 GiB it reads 544
+// tokens/s, with 38.1 GiB (scripts/graphics-memory.ps1) 736. The long-context mode reads 626 with either.
 constexpr int QUIET_UP_TO = 262144;
+constexpr double QUIET_LIMIT = 37.5; // GiB that NPU and GPU may use together
+constexpr double QUIET_RAM = 33;     // GiB free at the start; the long-context mode takes 3 less
 
-constexpr bool quiet_suits(int context, int fast_cores) {
-    return context <= QUIET_UP_TO || fast_cores < 10;
+constexpr bool quiet_suits(int context, int fast_cores, double limit, double free_ram) {
+    return context <= QUIET_UP_TO || fast_cores < 10 || (limit >= QUIET_LIMIT && free_ram >= QUIET_RAM);
 }
 
 } // namespace tridrake

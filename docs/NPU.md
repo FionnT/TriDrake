@@ -229,7 +229,7 @@ Measured on an X2E-94-100 with 48 GB and Tiiny's version, plugged in, with the m
 | NPU and GPU | CPU | 1,131 | 22.8 | |
 | NPU and GPU | GPU | 628 | 21.7 | 23.6 |
 
-If the GPU writes it needs all layers itself, and only 8 or 9 are left for the NPU. So on such a computer TriDrake lets the NPU read alone, as long as 2.3 GiB of RAM stay free beside it; otherwise NPU and CPU read as before (`choice_for_small` in `src/accel/room.h`). Nobody has tried this on a real computer with 32 GB yet.
+If the GPU writes it needs all layers itself, and only 8 or 9 are left for the NPU. So on such a computer TriDrake lets the NPU read alone, as long as 2.3 GiB of RAM stay free beside it; otherwise NPU and CPU read as before (`choice_for_small` in `src/accel/room.h`). The raised limit works on a real computer with 32 GB too, but the speed of this mode has not been measured there yet.
 
 ## A model a little too large [M]
 

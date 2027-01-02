@@ -30,30 +30,33 @@ If TriDrake is useful to you, please give it a star. Updates: [@KylezResearch on
 
 All numbers were measured with the recommended model and draft model, on one laptop (Snapdragon X2 Elite Extreme X2E-94-100, 48 GB, plugged in).
 
-| | Default, `--mode quiet`: the GPU writes | `--mode long-context`: the CPU writes |
+| Reading | Default, `--mode quiet`, with the [raised memory limit](#more-graphics-memory-for-faster-reading) | The same with Windows as it comes | `--mode long-context` |
+|---|---:|---:|---:|
+| 3,300 tokens | 3.1 s (1,050 tokens/s) | 3.9 s (840 tokens/s) | 3.1 s (1,070 tokens/s) |
+| 32,900 tokens | 26 s (1,250 tokens/s) | 36 s (910 tokens/s) | 25 s (1,310 tokens/s) |
+| 65,500 tokens | 54 s (1,210 tokens/s) | 1 min 8 s (960 tokens/s) | 54 s (1,220 tokens/s) |
+| 130,100 tokens | 1 min 57 s (1,110 tokens/s) | 2 min 11 s (990 tokens/s) | 1 min 57 s (1,110 tokens/s) |
+| 261,000 tokens | 4 min 59 s (870 tokens/s) | 5 min 5 s (860 tokens/s) | 4 min 31 s (960 tokens/s) |
+| 502,900 tokens | 11 min 23 s (740 tokens/s) | 15 min 24 s (540 tokens/s) | 13 min 23 s (630 tokens/s) |
+
+| Writing, with either limit | Default, `--mode quiet`: the GPU writes | `--mode long-context`: the CPU writes |
 |---|---:|---:|
-| **Reading** 3,300 tokens | 4.0 s (820 tokens/s) | 3.2 s (1,030 tokens/s) |
-| 32,900 tokens | 39 s (850 tokens/s) | 26 s (1,260 tokens/s) |
-| 65,500 tokens | 1 min 13 s (900 tokens/s) | 51 s (1,290 tokens/s) |
-| 130,100 tokens | 2 min 19 s (940 tokens/s) | 1 min 54 s (1,140 tokens/s) |
-| 261,000 tokens | 5 min 19 s (820 tokens/s) | 4 min 23 s (990 tokens/s) |
-| 502,900 tokens | 20 min 49 s (400 tokens/s) | 13 min 39 s (610 tokens/s) |
-| **Writing,** average of 12 questions of different kinds | **75 tokens/s** | **65 tokens/s** |
-| slowest to fastest question | 49 to 128 tokens/s | 50 to 96 tokens/s |
-| after 32,900 tokens of text, with `--greedy` | 58 tokens/s | 60 tokens/s |
+| **Average** of 12 questions of different kinds | **76 tokens/s** | **67 tokens/s** |
+| slowest to fastest question | 50 to 134 tokens/s | 51 to 100 tokens/s |
+| after 32,900 tokens of text, with `--greedy` | 67 tokens/s | 60 tokens/s |
 | **Power** of the whole laptop while writing | about 45 W | about 92 W |
 
 - **How we measured writing:** the speed depends on the text, because the draft model guesses code and JSON more easily than stories or plans. A single question would say little, so we used 12 of different kinds and let TriDrake write up to 256 tokens for each, several times, at the default temperature of 1.0:
-  - **Code and data,** 5 questions: a bash script, a C++ class, a Python function with bugs, an SQL query, and notes turned into JSON. In the quiet mode they average 97 tokens/s; JSON is the fastest with 128.
-  - **Everyday text,** 7 questions: an email, a short story, a travel plan, a comparison of cars, an explanation for a teenager, a translation, and an answer in Chinese. They average 59 tokens/s; the translation is the slowest with 49. Only the travel plan is answered with thinking.
-  - **With `--greedy`,** which always takes the likeliest word, the draft model guesses right more often: 80 tokens/s on average in the quiet mode and 67 in the long-context mode. Use it to compare TriDrake with other programs, because the same question then gives nearly the same answer every time.
+  - **Code and data,** 5 questions: a bash script, a C++ class, a Python function with bugs, an SQL query, and notes turned into JSON. In the quiet mode they average 98 tokens/s; JSON is the fastest with 134.
+  - **Everyday text,** 7 questions: an email, a short story, a travel plan, a comparison of cars, an explanation for a teenager, a translation, and an answer in Chinese. They average 61 tokens/s; the translation is the slowest with 50. Only the travel plan is answered with thinking.
+  - **With `--greedy`,** which always takes the likeliest word, the draft model guesses right more often: 81 tokens/s on average in the quiet mode and 70 in the long-context mode. Use it to compare TriDrake with other programs, because the same question then gives nearly the same answer every time.
 - **Power** is a rough figure: the median of 72 answers in each mode. Single answers took 38 to 63 W in the quiet mode and 84 to 117 W in the long-context mode.
-- **Which mode:** the quiet one is the default for contexts of up to 262,144 tokens. With a longer `--ctx` TriDrake switches to the long-context mode, because it reads very long texts about 1.5 times as fast and leaves more memory free. On processors with 6 fast cores the quiet mode stays the default. `--mode` gives the option for you to choose yourself.
+- **Which mode:** the quiet one is the default for contexts of up to 262,144 tokens, and for longer ones if the memory limit is raised and 33 GB of memory are free. Otherwise TriDrake switches to the long-context mode for them, because it then reads very long texts faster and leaves more memory free. On processors with 6 fast cores the quiet mode always stays the default. `--mode` gives the option for you to choose yourself.
 - **Reading** can be 15% faster or slower from one hour to the next. It nearly stops while Windows Hello looks for a face on the lock screen, because both use the NPU.
 
-**Why the quiet mode reads more slowly: a bug in Windows or Qualcomm's NPU/GPU driver.** TriDrake uses NPU and GPU together to achieve the maximum reading speed. Memory that the NPU and the GPU share is counted twice towards the limit of about 32 GB. In the quiet mode the GPU needs the whole model for writing, so there is not enough room left for the NPU's best share of the reading, 27 of the 40 layers: it usually gets about 19. For texts of more than about 60,000 tokens TriDrake works around this: it hands layers to the NPU while it reads and takes them back before it writes, which takes 12 seconds for 65,500 tokens and 36 for 261,000. The times above include that.
+**Why the limit matters: a bug in Windows or Qualcomm's NPU/GPU driver.** TriDrake uses NPU and GPU together to achieve the maximum reading speed. Memory that the NPU and the GPU share is counted twice towards Windows' limit, about 32 of 48 GB. In the quiet mode the GPU needs the whole model for writing, so there is not enough room left for the NPU's best share of the reading, 27 of the 40 layers: it usually gets about 19. For long texts TriDrake works around this: it hands layers to the NPU while it reads and takes them back before it writes. The times above include that.
 
-**Once the bug is fixed, both modes should read equally fast,** because NPU and GPU can then share the reading in the same way in both. This is what we expect; it cannot be measured before.
+**With the limit raised to 38 GB, both modes read about equally fast,** because NPU and GPU can then share the reading in the same way in both. This does not use more memory. [How to raise it](#more-graphics-memory-for-faster-reading)
 
 **Accuracy.** The CPU engine predicts text as well as llama.cpp does with the same model file: -0.11 ± 0.19% perplexity over 16,384 tokens of four texts. Whether the CPU or NPU and GPU have read a text makes no measurable difference: -0.11 ± 0.73% perplexity over 1,024 tokens. Texts of up to 261,000 tokens were checked with another version of the model, with the same result ([docs/NPU.md](docs/NPU.md#accuracy-up-to-261000-tokens-m)).
 
@@ -115,6 +118,23 @@ An update downloads about 8 MB and replaces only TriDrake's own files. Your mode
 
 Nothing about you or your computer is sent, but GitHub sees your internet address, as with every visit. `"no-update-check": true` in `tridrake.json` turns the question off.
 
+### More graphics memory for faster reading
+
+*From version 0.3.2 on.*
+
+Windows lets NPU and GPU use only a part of the memory: 32 of 48 GB, or 16 of 32. Because of the bug described [above](#speed), TriDrake reaches that limit while much memory is still free. `get-models.ps1` offers to raise the limit to 80%, and you can do it at any time with this script:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File graphics-memory.ps1
+```
+
+It says what it will do and asks first. Windows then asks for administrator rights, and has to be restarted.
+
+- **It only moves the limit and reserves nothing.** On the laptop with 48 GB, TriDrake used as much memory as before.
+- **What it changes:** two values in Windows' registry, for all programs. Microsoft [describes them](https://learn.microsoft.com/en-us/windows-hardware/drivers/display/dxgkrnl-configuration), but warns that changing them can make Windows unstable.
+- **To go back,** start it with `-Undo` and restart Windows.
+- **On laptops with 32 GB** the whole model then fits on the NPU, which reads alone if about 26 GB of memory are free when the server starts. That takes up to 1 GB more memory than before. With such a laptop imitated, it read 1,030 instead of 790 tokens/s; on a real one it has not been measured yet.
+
 ### If Windows says that a DLL was not found
 
 `tridrake.exe` needs the DLLs that lie next to it in the unpacked folder.
@@ -134,7 +154,7 @@ Nothing about you or your computer is sent, but GitHub sees your internet addres
 
 ```powershell
 .\tridrake.exe --serve                                  # the same server
-.\tridrake.exe --serve --mode long-context              # the CPU writes: long texts are read faster, for about twice the power
+.\tridrake.exe --serve --mode long-context              # the CPU writes, for about twice the power
 .\tridrake.exe                                          # a conversation in the terminal
 .\tridrake.exe "Why is the sky blue?"                   # one question
 .\tridrake.exe --file report.txt "Summarize this."      # about a text file
@@ -155,7 +175,7 @@ TriDrake reads and writes with the GPU, so other programs that need it may slow 
 ## Limits
 
 - Contexts up to 524,288 tokens are tested: texts of 130,106 and 502,892 tokens were read, and all three codes hidden in each were found. Beyond 261,000 tokens the accuracy is not measured.
-- In the long-context mode NPU and GPU together take contexts up to 262,144 tokens; with longer ones the NPU reads alone. `--mode quiet` works with 512K too, but uses more memory: while it read 502,900 tokens, about 6 GB of 48 stayed free for other programs, against 10 GB in the long-context mode.
+- In the long-context mode NPU and GPU together take contexts up to 262,144 tokens; with longer ones the NPU reads alone. `--mode quiet` uses both with 512K too, but needs more memory: while it read 502,900 tokens, about 9 GB of 48 stayed free for other programs, against 12 GB in the long-context mode.
 - When memory runs low, the NPU stops reading and the CPU takes over, slowly, until there is enough again.
 - One answer at a time. It takes text and pictures and writes text; no sound, no videos. The server keeps several conversations in memory; in the terminal there is one.
 - Other models and other kinds of chips do not work.

@@ -404,9 +404,16 @@ if SET == 'long':
     long_texts.show = lambda text: {'role': 'user', 'content': [{'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + base64.b64encode(flag).decode()}}, {'type': 'text', 'text': text}]}
     long_texts.said = lambda: open(LOG, encoding='utf-8', errors='replace').read()
     long_texts.chat, long_texts.check, long_texts.leave_after, long_texts.pages, long_texts.user = chat, check, leave_after, pages, user
+def usual_limit():
+    """GiB that Windows lets NPU and GPU use by its own rule. With more (scripts/graphics-memory.ps1) the NPU has all its layers from the start, and none change hands."""
+    import ctypes
+    status = (ctypes.c_uint64 * 8)(); ctypes.cast(status, ctypes.POINTER(ctypes.c_uint32))[0] = 64
+    assert ctypes.windll.kernel32.GlobalMemoryStatusEx(status)
+    ram = status[1] / 2**30
+    return f'{min(ram * 0.8, max(ram - 16, ram / 2)):.2f}'
 with open(LOG, 'wb') as log:
     args = [EXE, '--serve', '--port', str(PORT)] + (['--host', HOST, '--api-key', KEY] if KEY else []) + ([] if SET == 'npu' else ['--npu-cpu'] if SET == 'split' else ['--mode', 'long-context'] if SET == 'both' else ['--gpu', '--mode', 'long-context'] if SET == 'gpu' else ['--gpu', '--mode', 'quiet'] if SET == 'write' else [] if SET in ('save', 'long') else ['--cpu', '--ctx', '32768'])
-    more = {'TRIDRAKE_ROWS': '4096', 'TRIDRAKE_TRACE': '1'} if SET == 'save' else {'TRIDRAKE_TRACE': '1'} if SET == 'long' else {}  # the cache begins that small and has to grow on the way
+    more = {'TRIDRAKE_ROWS': '4096', 'TRIDRAKE_TRACE': '1'} if SET == 'save' else {'TRIDRAKE_TRACE': '1', 'TRIDRAKE_TEST_LIMIT': usual_limit()} if SET == 'long' else {}  # the cache begins that small and has to grow on the way
     server = subprocess.Popen(args, env={**os.environ, **more}, stdout=log, stderr=log, stdin=subprocess.DEVNULL, creationflags=subprocess.CREATE_NEW_PROCESS_GROUP)
     try:
         t = time.time()
@@ -417,7 +424,7 @@ with open(LOG, 'wb') as log:
         check('the server starts', server.poll() is None, f'{time.time() - t:.0f} s')
         if SET in READERS:
             said = open(LOG, encoding='utf-8', errors='replace').read()
-            check('it reads on the ' + READERS[SET], f'the CPU reads until the {READERS[SET]} can\n' in said and ('trying the NPU alone' in said) == (SET == 'npu'))
+            check('it reads on the ' + READERS[SET], f'the CPU reads until the {READERS[SET]} can\n' in said and ('trying the NPU alone' in said or 'the NPU alone reads faster' in said) == (SET == 'npu'))  # without our GPU library, or by choice
         if server.poll() is None and (not PACKAGE or libraries(120)):  # with other DLLs the answers would say nothing about the package
             parts = sdk.PARTS if SET == 'sdk' else long_texts.PARTS if SET == 'long' else [conversation, leaving, several, instructions, json_format, pictures] if SET == 'cpu' else [conversation, openai, openai_tools, json_format, pictures, anthropic, leaving, long_text, large_picture, instructions, leaving_the_reader, several]
             for part in [p for p in parts if not PARTS or p.__name__ in PARTS]:

@@ -51,7 +51,7 @@ The NPU computes layers 0 to 26 and the GPU layers 27 to 39 and the output. Whil
 - **They hold each other up little.** Over 6,144 tokens the NPU needed 5% more time side by side than taking turns, the GPU 13% more. The logits were the same to the bit.
 - **Accuracy: no loss found.** The next 384 tokens after 32,500, 65,000 and 130,500 tokens, 1,152 in all: perplexity -0.73 ± 0.74% against a CPU read, and -0.56 ± 0.86% when NPU and GPU also do the scoring. At eight lengths from 147,456 to 261,000 tokens, 3,072 in all: -0.05 ± 0.41% and -0.23 ± 0.49% ([NPU.md](NPU.md#accuracy-up-to-261000-tokens-m)).
 - **Ready after 55 s,** like the NPU alone.
-- **Limits:** contexts up to 262,144 tokens, because of the [memory limit below](#memory-shared-with-the-npu). Longer ones are read by the NPU alone. 261,000 tokens were read in a context of that size.
+- **Limits:** contexts up to 262,144 tokens, because of the [memory limit below](#memory-shared-with-the-npu). Longer ones are read by the NPU alone if the CPU writes; if the GPU writes, [both read](#reading-with-the-npu-writing-on-the-gpu). 261,000 tokens were read in a context of that size.
 
 ## How it works
 
@@ -342,7 +342,7 @@ These are single screening runs on bash, plan, JSON and translation. They use fo
 
 ## Reading with the NPU, writing on the GPU
 
-`--mode quiet` (or `--write-gpu`, its older name) is the default for contexts of up to 262,144 tokens: NPU and GPU read together, and the GPU writes, for about half the power that the CPU takes (45 against 92 W for the whole laptop, the median of 72 answers each; single answers took 38 to 63 and 84 to 117 W [M]). By default the GPU holds all 40 layers, and the NPU reads the first ones in the GPU's memory.
+`--mode quiet` (or `--write-gpu`, its older name) is the default for contexts of up to 262,144 tokens, and for longer ones if NPU and GPU may use at least 37.5 GiB and 33 GiB of RAM are free (`quiet_suits` in `src/run/settings.h`): NPU and GPU read together, and the GPU writes, for about half the power that the CPU takes (45 against 92 W for the whole laptop, the median of 72 answers each; single answers took 38 to 63 and 84 to 117 W [M]). By default the GPU holds all 40 layers, and the NPU reads the first ones in the GPU's memory.
 
 | Tiiny's model in 4 bits, 32,900 tokens [M] | Reading | Whole laptop, per token |
 |---|---:|---:|
@@ -353,7 +353,18 @@ These are single screening runs on bash, plan, JSON and translation. They use fo
 
 Since the [smaller tiles](#weights-as-tiles) of 27 December the NPU gets 19 layers here instead of 13 and reads these 32,900 tokens at 857 tokens/s, 0.07 J per token, against 1,258 in the long-context mode (medians of three runs) [M]. The table above is from before.
 
-- **Other lengths with the smaller tiles [M]:** 65,536 tokens in 72.9 s (898 tokens/s), 130,106 in 138.7 s (938), 261,000 in 319 s (818) and 502,892 in 1,249 s (403), with the change of layers there and back, see below. In the three longest all three hidden codes were found. Until the cache grew with the reading, 261,000 tokens took 563 s and 502,892 took 1,772.
+- **Other lengths [M, 1 January],** with the change of layers there and back, see below. Medians of three runs up to 32,900 tokens, one run each above. In the three longest all three hidden codes were found, with either limit.
+
+  | Tokens | Limit raised to 38.1 GiB | Usual limit, 31.6 GiB | The CPU writes |
+  |---:|---:|---:|---:|
+  | 3,300 | 1,048 tokens/s | 840 | 1,067 |
+  | 32,900 | 1,246 | 911 | 1,311 |
+  | 65,536 | 1,209 | 962 | 1,220 |
+  | 130,106 | 1,113 | 991 | 1,110 |
+  | 261,000 | 873 | 857 | 964 |
+  | 502,892 | 736 | 544 | 626, the NPU alone |
+
+  The least RAM that stayed free with 502,892 tokens: 9 GiB, 10 and 12. So with the raised limit the quiet mode is the default there too. Until the cache grew with the reading, 261,000 tokens took 563 s and 502,892 took 1,772, with the usual limit.
 - **From before the smaller tiles:** 261,000 tokens at 393 tokens/s, with 13 and then 7 layers. 131,072 tokens at 576 tokens/s; the NPU had 14 layers at first and 11 while they were read. 63,000 tokens at 601, with 10 layers; three codes hidden in them were found, as in 130,100 tokens read at 534 in a context of 262,144 (13 layers, then 10). UD-Q4_K_XL is larger, so it gets 6 layers: 531 tokens/s for 17,100 tokens and 520 for 32,900, against 410 to 431 on the GPU alone. Unless said otherwise in the 131,072 tokens of context that `--serve` takes by default.
 - **How many layers the NPU gets** is computed at the start (`src/accel/room.h`): Windows says how much graphics memory there is and how much is in use. From that go the weights, a cache for 32,768 tokens, 1 GiB of working memory and programs, 1 GiB for the picture encoder if there is one, and 1 GiB for windows that are opened later. Below 4 layers the GPU reads alone. 27 are the best split; with 64 GB of RAM there should be room for them with either model [E].
 - **The cache grows with the conversation** (`GraphReader::make_room`). It begins with 32,768 tokens and grows by as many when a text needs more, up to `--ctx`. While a long text is read, it grows along with the reading, so that the NPU has many layers at the beginning and gives them back one after the other: 19 layers at 32,768 tokens, 15 at 131,072, 11 at 262,144 [M]. Until 27 December the cache was made for the whole text first, and with 502,892 tokens the NPU then had nothing to do from the start. Before that TriDrake asks Windows again how much is free, and only if it is not enough the NPU gives back layers, the last ones first. With the cache for 131,072 tokens reserved from the start, UD-Q4_K_XL left no room for the NPU at all.
