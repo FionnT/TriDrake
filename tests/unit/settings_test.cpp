@@ -33,9 +33,15 @@ TEST(the_quiet_mode_is_the_gpu_writing) {
 }
 
 TEST(a_long_context_calls_for_the_long_context_mode) {
-    CHECK(quiet_suits(32768, 12) && quiet_suits(131072, 12) && quiet_suits(262144, 12));
-    CHECK(!quiet_suits(262145, 12) && !quiet_suits(524288, 12));
-    CHECK(quiet_suits(524288, 6)); // six fast cores write too slowly
+    CHECK(quiet_suits(32768, 12, 31.6, 20) && quiet_suits(131072, 12, 31.6, 20) && quiet_suits(262144, 12, 31.6, 20));
+    CHECK(!quiet_suits(262145, 12, 31.6, 40) && !quiet_suits(524288, 12, 31.6, 40)); // 48 GB as Windows comes
+    CHECK(quiet_suits(524288, 6, 31.6, 40));                                         // six fast cores write too slowly
+}
+
+TEST(with_enough_memory_the_quiet_mode_suits_every_context) {
+    CHECK(quiet_suits(524288, 12, 38.1, 39.8));  // 48 GB with the raised limit, or 64 GB
+    CHECK(!quiet_suits(524288, 12, 38.1, 32.9)); // other programs need too much
+    CHECK(!quiet_suits(524288, 12, 25.3, 28));   // 32 GB with the raised limit
 }
 
 TEST(the_command_line_wins) {

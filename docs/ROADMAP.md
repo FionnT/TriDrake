@@ -17,7 +17,7 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 ## Known problems
 
 - **Tested on two laptops of the same model only,** with a Snapdragon X2 Elite Extreme X2E-94-100 and 48 GB. On battery it is slower; how much has not been measured.
-- **Memory that NPU and GPU share counts twice** towards Windows' limit. In the quiet mode the NPU therefore usually gets 19 instead of 27 layers, and reading is slower. A limit of 38 GiB would be enough for all 27 [E].
+- **Memory that NPU and GPU share counts twice** towards Windows' limit. In the quiet mode the NPU therefore usually gets 19 instead of 27 layers, and reading is slower. `graphics-memory.ps1` works around that: it raises the limit to 38 GiB on a laptop with 48, which is enough for all 27 [M].
 - **A stuck NPU needs a restart of Windows.** It can happen if TriDrake's second process is ended by force ([ARCHITECTURE.md](ARCHITECTURE.md#two-processes)). TriDrake then goes on without the NPU.
 - **Windows crashed once during development,** ten seconds after a start, with stop code 0x4E. The crash report shows a Windows call that brings pages of a file into memory ahead of time. TriDrake no longer uses it. In 60 starts in a row after that, and in all tests since, it has not happened again. That makes it likely, not certain, that this call was involved.
 - **Little free graphics memory makes pictures slow.** If other programs take a little more of it than usual, the CPU encodes the picture: 27 instead of 4.5 s for a screenshot [M].
@@ -27,7 +27,6 @@ The goal: Qwen4-35B-A3B on this family of chips with contexts up to 512K tokens,
 
 - **Snapdragon X2 Elite with 64 GB.** The code adapts to the cores and the memory that Windows reports, but nobody has tried it there. Reports from `tridrake --check` will show what has to change; the best share of the layers may be another one on the smaller GPU (`--npu-layers`).
 - **Faster writing,** 80 to 90 tokens/s, without the laptop slowing down from heat.
-- **More layers for the NPU in the quiet mode,** if Windows or the driver stops counting shared memory twice.
 - **A faster start.** Most of the wait is the driver taking over the memory.
 - **Pictures:** faster encoding, and room for the encoder when graphics memory is short.
 - **Measurements on battery.**
