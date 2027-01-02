@@ -44,6 +44,8 @@ public:
 
     // The layers whose expert tiles the CPU keeps in ordinary memory: the shifted-in ones read them from their images instead (share_images)
     int cpu_layers_here() const override { return images_here ? stream_from : resident_from; }
+    // until the images exist the engine has no expert tiles for the shifted-in layers: the first text goes through the reader
+    bool needs_warmup() const override { return !images_shared; }
 
     void clear() override;
     void read_finished() override;

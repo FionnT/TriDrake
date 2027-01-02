@@ -44,6 +44,11 @@ public:
 
     bool ready() const { return stage.load(std::memory_order_acquire) == READY; }
 
+    // The reader cannot be skipped for a short text yet: it still has to lay something out that the engine writes with (StreamReader's
+    // images, which are also the CPU's tiles for the shifted-in layers). Without a read the engine would compute those layers from
+    // tiles it does not have. True only until the first read has gone through.
+    virtual bool needs_warmup() const { return false; }
+
     bool wait(); // until the start-up is over; false if it failed
     // The program is being left from another thread (base/leave.h): waits until the start-up and a read that is under way are over, and keeps the
     // processors for the calling thread. close() may follow.

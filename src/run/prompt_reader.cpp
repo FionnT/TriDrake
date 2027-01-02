@@ -187,6 +187,12 @@ bool PromptReader::reader_can(int tokens) {
 
 bool PromptReader::read(const std::vector<int>& all, int instructions) {
     if (r) r->engine_works(true); // call rest() when the answer is written
+    // A reader that must lay something out for the engine first (StreamReader's images) is waited for rather than passed over: the CPU
+    // would read a short text in a second and the engine would then write without its expert tiles for the shifted-in layers.
+    if (r && r->needs_warmup() && !r->ready()) {
+        fprintf(stderr, "waiting for the %s to be ready\n", r->name);
+        r->wait();
+    }
     const double t0 = now_ms();
     const int n = (int) all.size();
     e.team.idle();
@@ -221,7 +227,8 @@ bool PromptReader::read(const std::vector<int>& all, int instructions) {
         while (!on_the_way.empty() && on_the_way.front() <= (r ? std::max(i, r->known(all)) : i))
             on_the_way.pop_front();
         const int goal = on_the_way.empty() ? n : on_the_way.front();
-        if (r && r->ready() && can_read && i >= cpu_until && reader_cost(all) < cpu_cost(n - i) && reader_can(n)) {
+        // needs_warmup(): a reader whose first read lays out what the engine writes with is used once even for a short text
+        if (r && r->ready() && can_read && i >= cpu_until && (reader_cost(all) < cpu_cost(n - i) || r->needs_warmup()) && reader_can(n)) {
             e.team.idle();
             if (!r->shares_cache(e))
                 shelf.make_room(INT_MAX); // the engine is about to give up its own cache for the reader's
