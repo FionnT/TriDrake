@@ -56,9 +56,8 @@ bool StreamReader::open(const char*, int ctx, Model& M) {
     resident_from = cpu_layers + SLOTS;
     if (resident_from > N_LAYER - 4) // so little would stay resident that the slots cost more than they are worth
         return fail("too few layers of this model fit in the NPU for --stream to pay");
-    fprintf(stderr, "  the CPU reads the first %d layers; the NPU holds %d and shifts the %d between them in through slots\n",
-            stream_from,
-            N_LAYER - resident_from, resident_from - stream_from);
+    fprintf(stderr, "  the CPU reads the first %d layers; the NPU shifts the %d after them in through slots and holds the other %d\n",
+            stream_from, resident_from - stream_from, N_LAYER - resident_from);
     // With an image of each shifted-in layer the CPU needs no tiles of its own for them: it writes with the images, and a refill is a copy.
     // That is what makes the images affordable: 13 of them cost the same RAM as the 13 layers of tiles they replace.
     images_here = true;
